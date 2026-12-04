@@ -479,6 +479,70 @@ function showWeekRecapModal(info) {
   wrap.querySelector("#week-recap-close-btn").addEventListener("click", () => wrap.remove());
 }
 
+// Unlike checkWeekRecap above (which tracks a per-player "already seen"
+// flag on players.last_recap_week_seen so it only ever fires once per
+// completed week), this one has no such flag: it shows a "Week N is live"
+// popup on EVERY app open, for as long as this week's picks are still
+// open. Once they're locked -- same "effective lock" the Picks page's own
+// banner uses: an admin-set week_pick_locks time if one's been set for the
+// week, otherwise the week's earliest kickoff -- it stops showing, even on
+// a later app open the same week.
+async function checkWeekKickoffPopup() {
+  if (!state.user || !state.currentSeason) return;
+  if (document.querySelector(".modal-backdrop")) return; // don't stack on another modal
+  const seasonId = state.currentSeason.id;
+  try {
+    const { data: weekRows } = await supabase.from("game_week_status").select("week_number").eq("season_id", seasonId);
+    const weeks = [...new Set((weekRows || []).map((r) => r.week_number))].sort((a, b) => b - a);
+    if (!weeks.length) return;
+    const currentWeek = weeks[0];
+    const totalWeeks = state.currentSeason.season_weeks || 16;
+
+    const { data: lockRow } = await supabase.from("week_pick_locks")
+      .select("lock_at").eq("week_number", currentWeek).eq("season_id", seasonId).maybeSingle();
+
+    let lockAt = lockRow?.lock_at || null;
+    if (!lockAt) {
+      const { data: gameRows } = await supabase.from("games")
+        .select("kickoff_time").eq("week_number", currentWeek).eq("season_id", seasonId);
+      const kickoffs = (gameRows || []).map((g) => g.kickoff_time).filter(Boolean).sort();
+      lockAt = kickoffs[0] || null;
+    }
+    if (lockAt && new Date() >= new Date(lockAt)) return; // already locked -- stay quiet
+
+    const weeksLeft = totalWeeks - currentWeek + 1; // inclusive of this week
+    const isFinalWeek = currentWeek >= totalWeeks;
+    showWeekKickoffModal({ week: currentWeek, totalWeeks, weeksLeft, isFinalWeek });
+  } catch (_) {
+    /* non-critical -- never block login over this */
+  }
+}
+
+function showWeekKickoffModal(info) {
+  if (document.querySelector(".modal-backdrop")) return; // don't stack on top of another modal
+  const { week, totalWeeks, weeksLeft, isFinalWeek } = info;
+
+  const wrap = document.createElement("div");
+  wrap.className = "modal-backdrop";
+  wrap.innerHTML = `
+    <div class="modal-sheet">
+      <h3 style="text-align:center; margin-top:0;">\u{1F3C8} Week ${week} Is Live!</h3>
+      <div class="card" style="text-align:center; margin-bottom:12px;">
+        <div class="hint">Current week</div>
+        <div style="font-size:1.6rem; font-weight:700;">Week ${week} <span class="hint" style="font-size:1rem; font-weight:400;">of ${totalWeeks}</span></div>
+      </div>
+      <div class="card" style="text-align:center; margin-bottom:12px;">
+        <div class="hint">Time remaining</div>
+        <div style="font-size:1.6rem; font-weight:700;">${isFinalWeek ? "Final week!" : `${weeksLeft} weeks left`}</div>
+        <div class="hint" style="margin-top:4px;">${isFinalWeek ? "Last chance to make your move" : "in the season, including this one"}</div>
+      </div>
+      <button class="btn btn-primary" id="week-kickoff-close-btn">Let's go!</button>
+    </div>
+  `;
+  document.body.appendChild(wrap);
+  wrap.querySelector("#week-kickoff-close-btn").addEventListener("click", () => wrap.remove());
+}
+
 supabase.auth.onAuthStateChange((event, session) => {
   if (event === "PASSWORD_RECOVERY") {
     state.recoveryMode = true;
@@ -488,7 +552,11 @@ supabase.auth.onAuthStateChange((event, session) => {
   state.session = session;
   state.user = session?.user ?? null;
   if (state.user && !state.recoveryMode) {
-    refreshIdentity().then(() => { render(); checkUnreadChat(); checkUnreadDm(); checkWeekRecap(); });
+    refreshIdentity().then(async () => {
+      render(); checkUnreadChat(); checkUnreadDm();
+      await checkWeekRecap();
+      checkWeekKickoffPopup();
+    });
   } else if (!state.user) {
     state.hasUnreadChat = false;
     state.lastChatReadAt = null;
@@ -3044,7 +3112,8 @@ if (navigator.storage && navigator.storage.persist) {
   render();
   checkUnreadChat();
   checkUnreadDm();
-  checkWeekRecap();
+  await checkWeekRecap();
+  checkWeekKickoffPopup();
   setInterval(checkUnreadChat, 20000);
   setInterval(checkUnreadDm, 20000);
 })();
