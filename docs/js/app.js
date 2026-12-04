@@ -512,7 +512,7 @@ async function checkWeekKickoffPopup() {
 
     const weeksLeft = totalWeeks - currentWeek + 1; // inclusive of this week
     const isFinalWeek = currentWeek >= totalWeeks;
-    showWeekKickoffModal({ week: currentWeek, totalWeeks, weeksLeft, isFinalWeek });
+    showWeekKickoffModal({ week: currentWeek, totalWeeks, weeksLeft, isFinalWeek, lockAt });
   } catch (_) {
     /* non-critical -- never block login over this */
   }
@@ -520,7 +520,14 @@ async function checkWeekKickoffPopup() {
 
 function showWeekKickoffModal(info) {
   if (document.querySelector(".modal-backdrop")) return; // don't stack on top of another modal
-  const { week, totalWeeks, weeksLeft, isFinalWeek } = info;
+  const { week, totalWeeks, weeksLeft, isFinalWeek, lockAt } = info;
+
+  const lockAtEst = lockAt
+    ? new Date(lockAt).toLocaleString("en-US", {
+        timeZone: "America/New_York", weekday: "short", month: "numeric", day: "numeric",
+        hour: "numeric", minute: "2-digit", hour12: true,
+      })
+    : null;
 
   const wrap = document.createElement("div");
   wrap.className = "modal-backdrop";
@@ -536,6 +543,12 @@ function showWeekKickoffModal(info) {
         <div style="font-size:1.6rem; font-weight:700;">${isFinalWeek ? "Final week!" : `${weeksLeft} weeks left`}</div>
         <div class="hint" style="margin-top:4px;">${isFinalWeek ? "Last chance to make your move" : "in the season, including this one"}</div>
       </div>
+      ${lockAtEst ? `
+      <div class="card" style="text-align:center; margin-bottom:12px;">
+        <div class="hint">Picks lock</div>
+        <div style="font-size:1.3rem; font-weight:700;">${escapeHtml(lockAtEst)} ET</div>
+      </div>
+      ` : ""}
       <button class="btn btn-primary" id="week-kickoff-close-btn">Let's go!</button>
     </div>
   `;
