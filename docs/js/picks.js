@@ -80,6 +80,15 @@ function formatKickoff(iso) {
   return { dateStr, timeStr };
 }
 
+// Fallback for the lock-time notice below when an admin hasn't set an
+// explicit week_pick_locks row: every game still locks individually at its
+// own kickoff regardless, so the earliest one on the slate is the de facto
+// "picks lock by" time worth telling people about.
+function earliestKickoff(games) {
+  const times = (games || []).map((g) => g.kickoff_time).filter(Boolean).sort();
+  return times[0] || null;
+}
+
 // Same sheet as the admin's .xlsx slate export (full grid, thick red line
 // between leagues), but as a one-page PDF anyone can download straight from
 // the Picks tab. Mirrors the Python version of this in app.py
@@ -376,7 +385,27 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
     }
 
     function weekLockBannerHtml() {
-      if (!weekLocked) return "";
+      if (!weekLocked) {
+        // Not locked yet -- tell people when picks WILL lock, so nobody's
+        // caught off guard: the admin's lock time if one's been set for
+        // this week, otherwise the week's earliest kickoff (since every
+        // game locks individually at its own kickoff regardless of whether
+        // an admin lock exists).
+        const adminLockAt = s.weekLock?.lock_at || null;
+        const upcomingAt = adminLockAt || earliestKickoff(s.games);
+        if (!upcomingAt) return "";
+        const upcomingEst = new Date(upcomingAt).toLocaleString("en-US", {
+          timeZone: "America/New_York", weekday: "short", month: "numeric", day: "numeric",
+          hour: "numeric", minute: "2-digit", hour12: true,
+        });
+        return adminLockAt
+          ? `<div class="card" style="border-left:4px solid #4b9bff; margin-bottom:12px;">
+              \u{1F512} Picks for Week ${s.week} lock <b>${escapeHtml(upcomingEst)} ET</b> -- get your picks in before then.
+            </div>`
+          : `<div class="card" style="border-left:4px solid #4b9bff; margin-bottom:12px;">
+              \u{1F512} Earliest kickoff this week: <b>${escapeHtml(upcomingEst)} ET</b> -- each game's picks lock once it starts.
+            </div>`;
+      }
       const lockAtEst = new Date(s.weekLock.lock_at).toLocaleString("en-US", {
         timeZone: "America/New_York", weekday: "short", month: "numeric", day: "numeric",
         hour: "numeric", minute: "2-digit", hour12: true,

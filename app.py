@@ -816,6 +816,24 @@ if _lock_row and _lock_row.get("lock_at"):
     lock_at_dt = datetime.fromisoformat(_lock_row["lock_at"].replace("Z", "+00:00"))
     week_locked = now >= lock_at_dt
 
+# Fallback for the lock-time notice below when an admin hasn't set an
+# explicit week_pick_locks row: every game still locks individually at its
+# own kickoff regardless, so the earliest one on the slate is the de facto
+# "picks lock by" time worth telling people about ahead of time.
+upcoming_at_dt = lock_at_dt
+if not upcoming_at_dt:
+    try:
+        _wk_kickoffs = (
+            supabase.table("games").select("kickoff_time")
+            .eq("week_number", CURRENT_WEEK).eq("season_id", CURRENT_SEASON_ID)
+            .execute().data or []
+        )
+        _kickoff_strs = sorted(k["kickoff_time"] for k in _wk_kickoffs if k.get("kickoff_time"))
+        if _kickoff_strs:
+            upcoming_at_dt = datetime.fromisoformat(_kickoff_strs[0].replace("Z", "+00:00"))
+    except Exception:
+        upcoming_at_dt = None
+
 try:
     my_exceptions_this_week = (
         supabase.table("pick_lock_exceptions").select("*")
@@ -888,6 +906,17 @@ if week_locked:
                 st.caption(f"Your last submission was denied -- admin note: {latest_exception['denial_reason']}")
             else:
                 st.caption("Your last submission was denied.")
+elif upcoming_at_dt:
+    # Not locked yet -- tell people when picks WILL lock, so nobody's caught
+    # off guard: the admin's lock time if one's been set for this week,
+    # otherwise the week's earliest kickoff (every game locks individually
+    # at its own kickoff regardless of whether an admin lock exists).
+    upcoming_est = upcoming_at_dt.astimezone(EASTERN_TZ)
+    upcoming_str = upcoming_est.strftime("%a %m/%d %I:%M %p ET").replace(" 0", " ")
+    if lock_at_dt:
+        st.info(f"🔒 Picks for Week {CURRENT_WEEK} lock **{upcoming_str}** -- get your picks in before then.")
+    else:
+        st.info(f"🔒 Earliest kickoff this week: **{upcoming_str}** -- each game's picks lock once it starts.")
 
 # 4. Pull active week slate from database rows
 try:
