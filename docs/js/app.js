@@ -806,6 +806,35 @@ export async function fetchLiveScores(games) {
   }
 }
 
+// games.favorite_team_home/underdog_team_home is set ONCE, when a game is
+// first imported from ESPN during weekly setup (see Admin.py), and never
+// touched again by anything that just displays a game. For a normal
+// on-campus game that's fine -- home never changes mid-week. But for a
+// neutral-site game (a conference championship, a bowl), ESPN itself can
+// revise which side it calls "home" sometime between that import and
+// kickoff -- confirmed happening for a Big Ten Championship game, where
+// ESPN's live feed disagreed with what weekly setup had recorded, and the
+// picks page showed the right logo+score pairs under swapped team names.
+//
+// Rather than trust that old snapshot, use it only as a last resort: when
+// `live` carries team names (every fresh fetchLiveScores() call does, see
+// get-live-scores), match them against g.favorite_team/g.underdog_team by
+// name instead -- that's always being re-verified against ESPN's CURRENT
+// designation, so it can never go stale the way the stored flag can.
+export function resolveFavIsHome(g, live) {
+  const fav = (g.favorite_team || "").trim().toLowerCase();
+  const und = (g.underdog_team || "").trim().toLowerCase();
+  const liveHome = (live?.home_team || "").trim().toLowerCase();
+  const liveAway = (live?.away_team || "").trim().toLowerCase();
+  if (liveHome && liveHome === fav) return true;
+  if (liveHome && liveHome === und) return false;
+  if (liveAway && liveAway === fav) return false;
+  if (liveAway && liveAway === und) return true;
+  // No live name to check against (pre-fetch, ESPN had nothing yet, or a
+  // name mismatch) -- fall back to the stored flag rather than guessing.
+  return !!g.favorite_team_home;
+}
+
 // ESPN-gamecast-style detail popup for a single game -- team logos, score,
 // live clock/quarter + down-and-distance + a simple field-position bar
 // while in progress, and a quarter-by-quarter line score once there's at
@@ -815,7 +844,7 @@ export async function fetchLiveScores(games) {
 // when the data for it isn't there, rather than showing a blank/broken row.
 export function openGameDetailModal(game, live) {
   live = live || {};
-  const homeIsFavorite = !!game.favorite_team_home;
+  const homeIsFavorite = resolveFavIsHome(game, live);
   const homeTeam = homeIsFavorite ? game.favorite_team : game.underdog_team;
   const awayTeam = homeIsFavorite ? game.underdog_team : game.favorite_team;
 
@@ -1068,7 +1097,7 @@ export function weekPickRowHtml(g, p, live) {
     `;
   }
 
-  const homeIsFavorite = !!g.favorite_team_home;
+  const homeIsFavorite = resolveFavIsHome(g, live);
   const homeTeam = homeIsFavorite ? g.favorite_team : g.underdog_team;
   const awayTeam = homeIsFavorite ? g.underdog_team : g.favorite_team;
 

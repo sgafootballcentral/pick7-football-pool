@@ -290,6 +290,11 @@ def fetch_live_scores(games_for_week):
                 scores[g_id] = {
                     "home_score": home_node.get("score", "0"),
                     "away_score": away_node.get("score", "0"),
+                    # Alongside the scores, not just cosmetic: see
+                    # resolve_fav_is_home() below for why callers need these
+                    # names rather than trusting games.favorite_team_home.
+                    "home_team": home_node.get("team", {}).get("displayName"),
+                    "away_team": away_node.get("team", {}).get("displayName"),
                     "state": state,
                     "completed": completed,
                     "status_name": status_name,
@@ -297,6 +302,40 @@ def fetch_live_scores(games_for_week):
                     "line": odds_line,
                 }
     return scores
+
+
+def resolve_fav_is_home(game, live_data):
+    """Whether the favorite is the home team, checked fresh against this
+    live fetch instead of trusting games.favorite_team_home.
+
+    That flag is set ONCE, when a game is first imported during weekly
+    setup, and nothing that only displays a game ever touches it again. For
+    a normal on-campus game that's fine -- home never changes mid-week. But
+    for a neutral-site game (a conference championship, a bowl), ESPN can
+    revise which side it calls "home" sometime between that import and
+    kickoff -- confirmed happening for a Big Ten Championship game, where
+    ESPN's live feed disagreed with what weekly setup had recorded, and the
+    picks page showed the right score next to the wrong team name.
+
+    live_data (when present) always carries THIS fetch's own team names, so
+    matching by name here is always being re-verified against ESPN's
+    current designation and can never go stale the way the stored flag can.
+    Falls back to the stored flag only when there's no live name to check
+    (pre-fetch, or ESPN had nothing for this game yet)."""
+    live_data = live_data or {}
+    fav = (game.get("favorite_team") or "").strip().lower()
+    und = (game.get("underdog_team") or "").strip().lower()
+    live_home = (live_data.get("home_team") or "").strip().lower()
+    live_away = (live_data.get("away_team") or "").strip().lower()
+    if live_home and live_home == fav:
+        return True
+    if live_home and live_home == und:
+        return False
+    if live_away and live_away == fav:
+        return False
+    if live_away and live_away == und:
+        return True
+    return bool(game.get("favorite_team_home"))
 
 
 @st.dialog("🔢 Confirm Your Picks")
@@ -1598,14 +1637,16 @@ else:
                 completed = live_data.get("completed", False)
 
                 if completed:
-                    fav_score = live_data["home_score"] if game.get("favorite_team_home") else live_data["away_score"]
-                    und_score = live_data["home_score"] if game.get("underdog_team_home") else live_data["away_score"]
+                    _fav_is_home = resolve_fav_is_home(game, live_data)
+                    fav_score = live_data["home_score"] if _fav_is_home else live_data["away_score"]
+                    und_score = live_data["home_score"] if not _fav_is_home else live_data["away_score"]
                     fav_score_text = f"  \n**Score: {fav_score}**"
                     und_score_text = f"  \n**Score: {und_score}**"
                     status_ticker = "`🏁 FINAL`"
                 elif state == "in":
-                    fav_score = live_data["home_score"] if game.get("favorite_team_home") else live_data["away_score"]
-                    und_score = live_data["home_score"] if game.get("underdog_team_home") else live_data["away_score"]
+                    _fav_is_home = resolve_fav_is_home(game, live_data)
+                    fav_score = live_data["home_score"] if _fav_is_home else live_data["away_score"]
+                    und_score = live_data["home_score"] if not _fav_is_home else live_data["away_score"]
                     fav_score_text = f"  \n**Score: {fav_score}**"
                     und_score_text = f"  \n**Score: {und_score}**"
                     status_ticker = f"`🔴 LIVE - {live_data['clock']}`"

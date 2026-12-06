@@ -51,7 +51,7 @@ const ESPN_HEADERS = {
   Accept: "application/json",
 };
 
-type EspnScore = { state: string; home_score: number; away_score: number };
+type EspnScore = { state: string; home_score: number; away_score: number; home_team?: string | null; away_team?: string | null };
 
 // Safety net for a game that got moved to a different day (weather,
 // travel, whatever) -- fetchLeagueScores above only ever looks at each
@@ -85,6 +85,8 @@ async function fetchEventSummary(
     state: "post",
     home_score: Number(home.score ?? 0) || 0,
     away_score: Number(away.score ?? 0) || 0,
+    home_team: home.team?.displayName ?? null,
+    away_team: away.team?.displayName ?? null,
     kickoff_time: comp.date || null,
   };
 }
@@ -118,6 +120,8 @@ async function fetchLeagueScores(league: "NFL" | "CFB", dates: string[]): Promis
         state,
         home_score: Number(home.score ?? 0) || 0,
         away_score: Number(away.score ?? 0) || 0,
+        home_team: home.team?.displayName ?? null,
+        away_team: away.team?.displayName ?? null,
       };
     }
   }));
@@ -220,6 +224,8 @@ Deno.serve(async (req) => {
           state: result.state,
           home_score: result.home_score,
           away_score: result.away_score,
+          home_team: result.home_team,
+          away_team: result.away_team,
         };
         if (result.kickoff_time && result.kickoff_time !== g.kickoff_time) {
           correctedKickoffs[g.game_id] = result.kickoff_time;
@@ -249,7 +255,31 @@ Deno.serve(async (req) => {
       const live = espnScores[g.game_id];
       const { home_score, away_score } = live;
       const spreadNum = parseTrailingSpreadNumber(g.spread_value);
-      const favIsHome = Boolean(g.favorite_team_home);
+
+      // g.favorite_team_home is a one-time snapshot taken when this game
+      // was first imported during weekly setup, and nothing before grading
+      // ever revisits it. For a normal on-campus game that's fine -- home
+      // never changes mid-week. But for a neutral-site game (a conference
+      // championship, a bowl), ESPN can revise which side it calls "home"
+      // sometime between that import and kickoff -- confirmed happening
+      // for a Big Ten Championship game. Trusting the stale flag here
+      // would attribute home_score/away_score to the wrong team and could
+      // grade every pick on the game backwards, so re-derive it fresh by
+      // matching THIS fetch's own team names against favorite_team/
+      // underdog_team instead, and only fall back to the stored flag when
+      // there's no name to check (should only happen if ESPN ever omits a
+      // team name entirely).
+      const fav = (g.favorite_team || "").trim().toLowerCase();
+      const und = (g.underdog_team || "").trim().toLowerCase();
+      const liveHome = (live.home_team || "").trim().toLowerCase();
+      const liveAway = (live.away_team || "").trim().toLowerCase();
+      let favIsHome: boolean;
+      if (liveHome && liveHome === fav) favIsHome = true;
+      else if (liveHome && liveHome === und) favIsHome = false;
+      else if (liveAway && liveAway === fav) favIsHome = false;
+      else if (liveAway && liveAway === und) favIsHome = true;
+      else favIsHome = Boolean(g.favorite_team_home);
+
       const favScore = favIsHome ? home_score : away_score;
       const undScore = favIsHome ? away_score : home_score;
       const margin = favScore + spreadNum - undScore;
@@ -263,6 +293,15 @@ Deno.serve(async (req) => {
       };
       if (correctedKickoffs[g.game_id]) {
         updatePayload.kickoff_time = correctedKickoffs[g.game_id];
+      }
+      // Self-heal: if this fresh name-match disagrees with what's stored,
+      // correct it in the same update so every later read of this game
+      // (the picks page before a live fetch loads, a PDF/export, next
+      // season's historical view) matches reality without anyone having to
+      // notice and fix it by hand.
+      if (favIsHome !== Boolean(g.favorite_team_home)) {
+        updatePayload.favorite_team_home = favIsHome;
+        updatePayload.underdog_team_home = !favIsHome;
       }
 
       const { error: updateErr } = await supabase.from("games").update(updatePayload).eq("id", g.id);

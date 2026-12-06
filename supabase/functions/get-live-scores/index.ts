@@ -167,6 +167,18 @@ async function fetchLeague(league: "nfl" | "cfb", dateRange: string, scores: Rec
         clock,
         line,
         period,
+        // Team names alongside the home/away scores -- NOT just cosmetic.
+        // games.favorite_team_home/underdog_team_home is a one-time snapshot
+        // taken when a game is first imported (see Admin.py's weekly setup),
+        // but ESPN can revise which side it calls "home" for a neutral-site
+        // game (conference championships, bowls) sometime between import and
+        // kickoff. Shipping these names lets every caller re-derive which
+        // score belongs to the favorite by matching team identity against
+        // THIS live fetch, instead of trusting that old, possibly-now-stale
+        // flag -- see resolveFavIsHome() in app.js / resolve_fav_is_home() in
+        // app.py, and the self-healing check in grade-games.
+        home_team: home.team?.displayName || null,
+        away_team: away.team?.displayName || null,
         home_logo: home.team?.logo || home.team?.logos?.[0]?.href || null,
         away_logo: away.team?.logo || away.team?.logos?.[0]?.href || null,
         home_record: recordOf(home),

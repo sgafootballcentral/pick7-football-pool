@@ -1836,7 +1836,16 @@ with tab_grading:
                             except (TypeError, ValueError):
                                 home_score, away_score = 0, 0
 
-                            espn_scores[gid] = {"state": state, "home_score": home_score, "away_score": away_score}
+                            # Team names alongside the score -- not just cosmetic,
+                            # see the fav_is_home re-derivation in the grading loop
+                            # below for why this matters.
+                            espn_scores[gid] = {
+                                "state": state,
+                                "home_score": home_score,
+                                "away_score": away_score,
+                                "home_team": home_node.get("team", {}).get("displayName"),
+                                "away_team": away_node.get("team", {}).get("displayName"),
+                            }
 
                     if not league_had_error and unique_dates:
                         st.caption(f"{league_name}: pulled scores for {', '.join(unique_dates)}.")
@@ -1894,7 +1903,13 @@ with tab_grading:
                         home_score = int(home_node.get("score", 0) or 0)
                         away_score = int(away_node.get("score", 0) or 0)
 
-                        espn_scores[g["game_id"]] = {"state": "post", "home_score": home_score, "away_score": away_score}
+                        espn_scores[g["game_id"]] = {
+                            "state": "post",
+                            "home_score": home_score,
+                            "away_score": away_score,
+                            "home_team": home_node.get("team", {}).get("displayName"),
+                            "away_team": away_node.get("team", {}).get("displayName"),
+                        }
                         new_date = comp.get("date")
                         if new_date and new_date != g.get("kickoff_time"):
                             corrected_kickoffs[g["game_id"]] = new_date
@@ -1945,7 +1960,33 @@ with tab_grading:
                     except ValueError:
                         spread_num = 0.0
 
-                    fav_is_home = bool(g.get("favorite_team_home"))
+                    # g.favorite_team_home is a one-time snapshot taken when this
+                    # game was first imported during weekly setup, and nothing
+                    # before grading ever revisits it. For a normal on-campus game
+                    # that's fine -- home never changes mid-week. But for a
+                    # neutral-site game (a conference championship, a bowl), ESPN
+                    # can revise which side it calls "home" sometime between that
+                    # import and kickoff -- confirmed happening for a Big Ten
+                    # Championship game, which would have graded every pick on it
+                    # backwards if left unchecked. Re-derive it fresh by matching
+                    # THIS fetch's own team names against favorite_team/
+                    # underdog_team, and only fall back to the stored flag when
+                    # there's no name to check against.
+                    fav_name = (g.get("favorite_team") or "").strip().lower()
+                    und_name = (g.get("underdog_team") or "").strip().lower()
+                    live_home_name = (live.get("home_team") or "").strip().lower()
+                    live_away_name = (live.get("away_team") or "").strip().lower()
+                    if live_home_name and live_home_name == fav_name:
+                        fav_is_home = True
+                    elif live_home_name and live_home_name == und_name:
+                        fav_is_home = False
+                    elif live_away_name and live_away_name == fav_name:
+                        fav_is_home = False
+                    elif live_away_name and live_away_name == und_name:
+                        fav_is_home = True
+                    else:
+                        fav_is_home = bool(g.get("favorite_team_home"))
+
                     fav_score = home_score if fav_is_home else away_score
                     und_score = away_score if fav_is_home else home_score
 
@@ -1963,6 +2004,14 @@ with tab_grading:
                         "winning_team": winning_team,
                         "home_score": home_score,
                         "away_score": away_score,
+                        # Self-heal: if this fresh name-match disagrees with what
+                        # was stored at import time, correct it here so every
+                        # later read of this game (the picks page before a live
+                        # fetch loads, a PDF/export, next season's historical
+                        # view) matches reality without anyone having to notice
+                        # and fix it by hand.
+                        **({"favorite_team_home": fav_is_home, "underdog_team_home": not fav_is_home}
+                           if fav_is_home != bool(g.get("favorite_team_home")) else {}),
                         **({"kickoff_time": corrected_kickoffs[g["game_id"]]} if g["game_id"] in corrected_kickoffs else {}),
                     })
 

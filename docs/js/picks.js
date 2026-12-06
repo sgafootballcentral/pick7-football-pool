@@ -1,4 +1,4 @@
-import { escapeHtml, openGameDetailModal } from "./app.js";
+import { escapeHtml, openGameDetailModal, resolveFavIsHome } from "./app.js";
 import { getSharedWeek, setSharedWeek } from "./weekState.js";
 import { teamMatchesQuery } from "./conferences.js";
 
@@ -646,10 +646,14 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
 
     const favTeam = g.favorite_team || "Favorite";
     const undTeam = g.underdog_team || "Underdog";
-    const favHome = !!g.favorite_team_home;
-    const undHome = !!g.underdog_team_home;
 
     const live = s.scores[g.game_id];
+    // See resolveFavIsHome() in app.js: g.favorite_team_home is a one-time
+    // snapshot from weekly setup, and ESPN can revise which side it calls
+    // "home" for a neutral-site game (confirmed happening for a Big Ten
+    // Championship game) before this re-checks it against a live fetch.
+    const favHome = resolveFavIsHome(g, live);
+    const undHome = !favHome;
     // lockedLine is what the player actually picks against and what grading
     // uses -- it never changes once synced. liveMarketLine is only ever
     // shown alongside it, labeled, so a mid-week market move never looks
