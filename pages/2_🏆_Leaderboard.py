@@ -95,6 +95,161 @@ def get_league_players(league_id, order_by=None):
     except Exception:
         return []
 
+
+# ---------------------------------------------------------------------
+# SEASON-END TIEBREAKERS -- resolves ties in the final standings once the
+# season's last week is fully graded, per the league's own configured
+# chain (leagues.tiebreaker_rules; see the Admin page's Edit League
+# panel). No "closing the league out" action is involved -- this just
+# runs automatically the moment the data says the season is over, same
+# spirit as docs/js/app.js's checkWeekRecap() "completed week" detection.
+# An empty chain (or a season that isn't complete yet) means today's
+# plain behavior: tied players share a place.
+# ---------------------------------------------------------------------
+
+TIEBREAKER_SHORT_LABELS = {
+    "head_to_head": "Head-to-Head",
+    "margin": "Cumulative Margin",
+    "score_guess": "Score Guess",
+}
+
+
+def season_last_week_complete(season_id, season_weeks):
+    """True once every game in the season's LAST week (week_number ==
+    season_weeks) has status == 'final' -- mirrors checkWeekRecap()'s own
+    "completed week" check, just pinned to the final week instead of
+    "whichever week just finished". A season with no games yet in that
+    week (not scheduled/synced) is not complete."""
+    if not season_weeks:
+        return False
+    try:
+        rows = (
+            supabase.table("games").select("status")
+            .eq("season_id", season_id).eq("week_number", season_weeks).execute().data or []
+        )
+    except Exception:
+        return False
+    return bool(rows) and all(r.get("status") == "final" for r in rows)
+
+
+def _fetch_paginated(table_name, select_cols, season_id):
+    """Supabase's API caps an unfiltered select at 1000 rows -- a season
+    with enough picks would silently truncate past that, the same bug
+    class the picks_week_tallies view exists to avoid for win/loss
+    tallies. The tiebreaker math below needs raw per-pick data that view
+    doesn't carry (selected_team, margin), so it pages through instead."""
+    rows = []
+    offset = 0
+    page_size = 1000
+    while True:
+        batch = (
+            supabase.table(table_name).select(select_cols).eq("season_id", season_id)
+            .range(offset, offset + page_size - 1).execute().data or []
+        )
+        rows.extend(batch)
+        if len(batch) < page_size:
+            break
+        offset += page_size
+    return rows
+
+
+def _tiebreaker_scores(rule, usernames, ctx):
+    """Returns {username: score} for this rule, higher = better, among
+    just these (currently tied) usernames -- or None if this rule can't
+    be applied at all right now (e.g. no tiebreaker game configured),
+    in which case the caller moves on to the next rule in the chain
+    untouched. A per-player None score (only possible for score_guess)
+    means THAT player couldn't be scored (no guess submitted) -- they
+    sort after everyone who could be, and stay grouped with any other
+    unscored players for the next rule."""
+    uset = set(usernames)
+
+    if rule == "head_to_head":
+        # Among these tied players only: for every game where two of them
+        # picked DIFFERENT teams, the one who picked the actual winner
+        # gets a point against the other. Summed across every pair and
+        # every graded game they're both in. Deliberately recomputed from
+        # scratch each time this is called (not reused across recursion
+        # levels) -- the pairwise comparisons change depending on exactly
+        # who's still in the tied group at this point in the chain.
+        sub = [p for p in ctx["picks"] if p["username"] in uset]
+        by_game = {}
+        for p in sub:
+            by_game.setdefault(p["game_id"], {})[p["username"]] = p["selected_team"]
+        h2h = {u: 0 for u in usernames}
+        for game_id, picks_map in by_game.items():
+            winning_team = ctx["games_by_id"].get(game_id, {}).get("winning_team")
+            if not winning_team:
+                continue
+            players_in_game = list(picks_map.keys())
+            for i in range(len(players_in_game)):
+                for j in range(i + 1, len(players_in_game)):
+                    a, b = players_in_game[i], players_in_game[j]
+                    if picks_map[a] == picks_map[b]:
+                        continue  # same pick -- doesn't separate them
+                    if picks_map[a] == winning_team:
+                        h2h[a] += 1
+                    elif picks_map[b] == winning_team:
+                        h2h[b] += 1
+        return h2h
+
+    if rule == "margin":
+        # Cumulative picks.margin (already signed from each player's own
+        # perspective -- see the grading loop/backfill tool) across every
+        # graded pick all season.
+        totals = {u: 0.0 for u in usernames}
+        for p in ctx["picks"]:
+            if p["username"] in uset and p.get("margin") is not None:
+                totals[p["username"]] += float(p["margin"])
+        return totals
+
+    if rule == "score_guess":
+        if ctx["tb_final_total"] is None:
+            return None  # no tiebreaker game configured, or it's not final yet
+        result = {}
+        for u in usernames:
+            guess = ctx["guesses_by_username"].get(u)
+            result[u] = None if guess is None else -abs(float(guess) - ctx["tb_final_total"])
+        return result
+
+    return None
+
+
+def resolve_tiebreaker_groups(tied_usernames, rules, ctx):
+    """Returns an ORDERED list of (members, decided_by_label) -- members
+    is a still-tied cluster (size 1 once fully resolved), decided_by_label
+    is which method separated this cluster from the others at the step
+    that did it (None if the whole chain ran out and this cluster of
+    size > 1 is still tied, same as today's "share a place" behavior)."""
+    if len(tied_usernames) <= 1:
+        return [(list(tied_usernames), None)]
+    if not rules:
+        return [(list(tied_usernames), None)]
+
+    rule, remaining_rules = rules[0], rules[1:]
+    scores = _tiebreaker_scores(rule, tied_usernames, ctx)
+    if scores is None:
+        return resolve_tiebreaker_groups(tied_usernames, remaining_rules, ctx)
+
+    ordered = sorted(tied_usernames, key=lambda u: (scores.get(u) is None, -(scores.get(u) or 0)))
+    buckets = []
+    for u in ordered:
+        v = scores.get(u)
+        if buckets and buckets[-1][0] == v and v is not None:
+            buckets[-1][1].append(u)
+        else:
+            buckets.append([v, [u]])
+
+    result = []
+    label = TIEBREAKER_SHORT_LABELS.get(rule, rule)
+    for v, members in buckets:
+        if len(members) == 1:
+            result.append((members, label))
+        else:
+            result.extend(resolve_tiebreaker_groups(members, remaining_rules, ctx))
+    return result
+
+
 # Same "remember me" browser storage keys/helpers as app.py -- see there for
 # the full explanation.
 REMEMBER_AT_KEY = "pick7_remember_at"
@@ -379,6 +534,65 @@ try:
             # same as "1-2-2-4" scoring: method="min" matches Excel's RANK().
             standings["Place"] = standings["Wins"].rank(method="min", ascending=False).astype(int)
             standings = standings.sort_values(["Wins", "Losses"], ascending=[False, True]).reset_index(drop=True)
+            standings["Tiebreaker"] = ""
+
+            # Season-end tiebreakers -- only kicks in once this league has a
+            # tiebreaker chain configured (Admin page, Leagues tab, Edit
+            # League) AND the season's last week is fully graded. No
+            # "closing the league out" step involved. Until both are true,
+            # tied players keep sharing a place, same as always.
+            _tb_league_row = supabase.table("leagues").select("tiebreaker_rules").eq("id", CURRENT_LEAGUE_ID).maybe_single().execute().data or {}
+            _tb_rules = _tb_league_row.get("tiebreaker_rules") or []
+            _tb_season_weeks = (get_current_season() or {}).get("season_weeks", 16)
+            _tb_has_ties = standings["Wins"].duplicated(keep=False).any()
+            _tb_applied = False
+
+            if _tb_rules and _tb_has_ties and season_last_week_complete(get_current_season_id(), _tb_season_weeks):
+                _tb_season_row = supabase.table("seasons").select("tiebreaker_game_id").eq("id", get_current_season_id()).maybe_single().execute().data or {}
+                _tb_final_total = None
+                _tb_guesses_by_username = {}
+                if _tb_season_row.get("tiebreaker_game_id"):
+                    _tb_game_row = supabase.table("games").select("status, home_score, away_score").eq("id", _tb_season_row["tiebreaker_game_id"]).maybe_single().execute().data
+                    if _tb_game_row and _tb_game_row.get("status") == "final" and _tb_game_row.get("home_score") is not None and _tb_game_row.get("away_score") is not None:
+                        _tb_final_total = float(_tb_game_row["home_score"]) + float(_tb_game_row["away_score"])
+                    _tb_guess_rows = supabase.table("tiebreaker_guesses").select("user_id, guess").eq("season_id", get_current_season_id()).execute().data or []
+                    _tb_players = get_league_players(CURRENT_LEAGUE_ID)
+                    _tb_username_by_id = {p["id"]: p["username"] for p in _tb_players if p.get("id")}
+                    _tb_guesses_by_username = {
+                        _tb_username_by_id[g["user_id"]]: g["guess"]
+                        for g in _tb_guess_rows if g.get("user_id") in _tb_username_by_id
+                    }
+
+                _tb_picks = _fetch_paginated("picks", "username, game_id, selected_team, margin", get_current_season_id())
+                _tb_games_rows = _fetch_paginated("games", "game_id, winning_team", get_current_season_id())
+                _tb_games_by_id = {g["game_id"]: g for g in _tb_games_rows}
+                _tb_ctx = {
+                    "picks": _tb_picks,
+                    "games_by_id": _tb_games_by_id,
+                    "tb_final_total": _tb_final_total,
+                    "guesses_by_username": _tb_guesses_by_username,
+                }
+
+                _tb_new_place = {}
+                _tb_note = {}
+                for _, _tb_group_df in standings.groupby("Wins", sort=False):
+                    _tb_tied_usernames = _tb_group_df["username"].tolist()
+                    _tb_base_place = int(_tb_group_df["Place"].iloc[0])
+                    if len(_tb_tied_usernames) == 1:
+                        _tb_new_place[_tb_tied_usernames[0]] = _tb_base_place
+                        continue
+                    _tb_place_counter = _tb_base_place
+                    for _tb_members, _tb_label in resolve_tiebreaker_groups(_tb_tied_usernames, _tb_rules, _tb_ctx):
+                        for _tb_u in _tb_members:
+                            _tb_new_place[_tb_u] = _tb_place_counter
+                            if _tb_label:
+                                _tb_note[_tb_u] = _tb_label
+                        _tb_place_counter += len(_tb_members)
+
+                standings["Place"] = standings["username"].map(_tb_new_place).astype(int)
+                standings["Tiebreaker"] = standings["username"].map(lambda u: _tb_note.get(u, ""))
+                standings = standings.sort_values(["Place", "Wins"], ascending=[True, False]).reset_index(drop=True)
+                _tb_applied = True
 
             medals = {1: "🥇", 2: "🥈", 3: "🥉"}
             standings["Rank"] = standings["Place"].map(lambda p: medals.get(p, str(p)))
@@ -414,9 +628,21 @@ try:
             display_standings["WeekLosses"] = display_standings["WeekLosses"].fillna(0).astype(int)
             display_standings["Overall Record"] = display_standings["Wins"].astype(str) + " | " + display_standings["Losses"].astype(str)
             display_standings[f"Week {selected_week} Record"] = display_standings["WeekWins"].astype(str) + " | " + display_standings["WeekLosses"].astype(str)
-            display_standings = display_standings[["Rank", "Player", "Overall Record", f"Week {selected_week} Record", "Win %"]]
+            _tb_display_cols = ["Rank", "Player", "Overall Record", f"Week {selected_week} Record", "Win %"]
+            if "Tiebreaker" in display_standings.columns and (display_standings["Tiebreaker"] != "").any():
+                _tb_display_cols.append("Tiebreaker")
+            display_standings = display_standings[_tb_display_cols]
 
             st.subheader("🔥 Current Standings")
+            if _tb_applied:
+                st.caption(
+                    "🏆 Season complete — ties broken using: " +
+                    " → ".join(TIEBREAKER_SHORT_LABELS.get(r, r) for r in _tb_rules) +
+                    ". The \"Tiebreaker\" column shows which step decided each resolved tie; "
+                    "players still listed at the same place remain tied even after the full chain."
+                )
+            elif _tb_rules and _tb_has_ties:
+                st.caption("ℹ️ This league's tiebreaker chain will apply to these ties once the season is complete.")
             st.dataframe(display_standings, use_container_width=True, hide_index=True)
 
             # 📢 Notify players once a week's games are ALL graded -- separate

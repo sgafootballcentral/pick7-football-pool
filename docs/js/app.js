@@ -206,7 +206,7 @@ async function refreshCurrentSeason() {
   try {
     const { data: season } = await supabase
       .from("seasons")
-      .select("id, year, label, pick_count_mode, pick_count_exact, sync_leagues, season_weeks, default_lock_offset_minutes")
+      .select("id, year, label, pick_count_mode, pick_count_exact, sync_leagues, season_weeks, default_lock_offset_minutes, tiebreaker_game_id, tiebreaker_guess_deadline")
       .eq("league_id", state.currentLeague.id)
       .eq("is_current", true)
       .single();

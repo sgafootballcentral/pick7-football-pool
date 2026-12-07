@@ -327,9 +327,19 @@ Deno.serve(async (req) => {
           const pickMargin = favScore + lockedSpreadNum - undScore;
           const pickWinningTeam = pickMargin > 0 ? g.favorite_team : g.underdog_team;
           const pickResult = p.selected_team === pickWinningTeam ? "win" : "loss";
+          // picks.margin is signed from THIS PLAYER'S own perspective
+          // (positive = their pick beat the spread by that many points,
+          // negative = it missed by that many), not pickMargin itself,
+          // which is always relative to the favorite. Powers the
+          // cumulative-spread-margin season tiebreaker (see
+          // leagues.tiebreaker_rules). Mirrors Admin.py's manual grading
+          // button exactly, so a week graded by either path ends up with
+          // the same margin on every pick.
+          const pickedFavorite = p.selected_team === g.favorite_team;
+          const playerMargin = pickedFavorite ? pickMargin : -pickMargin;
           const { error: pickUpdateErr } = await supabase
             .from("picks")
-            .update({ result: pickResult })
+            .update({ result: pickResult, margin: playerMargin })
             .eq("id", p.id);
           if (pickUpdateErr) {
             pickWarnings.push(`pick update failed for pick ${p.id}: ${pickUpdateErr.message}`);

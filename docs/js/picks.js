@@ -307,6 +307,10 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
     resubmit: null, // {existingMap, newPicks}
     recap: null, // rows
     recapPending: false, // true if the open recap is a pending (post-lock) submission, not a final one
+    tiebreakerGame: null, // {id, display_text, week_number}, once a tiebreaker game is set for this season
+    myTiebreakerGuess: null, // number | null -- my existing guess, if I've already submitted one
+    tiebreakerGuessInput: "",
+    tiebreakerSaving: false,
   };
 
   let autoTimer = null;
@@ -384,6 +388,41 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
       (grouped[dateStr] ||= []).push(g);
     }
 
+    // \u{1F3AF} SEASON TIEBREAKER -- only renders once an admin has set a
+    // tiebreaker game for this season (Admin page, Picks tab, "Tiebreaker
+    // Game" section). Not a blocking dialog -- a player can submit or
+    // change their guess any time before the deadline, same spirit as
+    // picks themselves. Mirrors app.py's matching card.
+    function tiebreakerCardHtml() {
+      if (!s.tiebreakerGame) return "";
+      const deadline = currentSeason?.tiebreaker_guess_deadline;
+      const deadlineDt = deadline ? new Date(deadline) : null;
+      const closed = deadlineDt ? Date.now() >= deadlineDt.getTime() : false;
+      const deadlineEst = deadlineDt ? deadlineDt.toLocaleString("en-US", {
+        timeZone: "America/New_York", weekday: "short", month: "numeric", day: "numeric",
+        hour: "numeric", minute: "2-digit", hour12: true,
+      }) : null;
+      const guessBody = closed
+        ? (s.myTiebreakerGuess != null
+            ? `<div class="hint">Your guess: <b>${s.myTiebreakerGuess}</b></div>`
+            : `<div class="hint">You didn't submit a guess.</div>`)
+        : `
+          <div class="field">
+            <label>Your guess (combined final score):</label>
+            <input type="number" id="tiebreaker-guess-input" min="0" step="1" value="${escapeHtml(s.tiebreakerGuessInput)}">
+          </div>
+          <button class="btn btn-primary" id="submit-tiebreaker-guess-btn" ${s.tiebreakerSaving ? "disabled" : ""}>${s.tiebreakerSaving ? "Saving..." : "Submit Guess"}</button>
+        `;
+      return `
+        <div class="card" style="margin-bottom:12px;">
+          <div style="font-weight:600;">\u{1F3AF} Season Tiebreaker</div>
+          <div class="hint">Week ${s.tiebreakerGame.week_number}: ${escapeHtml(s.tiebreakerGame.display_text)} -- guess the combined final score (both teams' points added together).</div>
+          ${deadlineEst ? `<div class="hint">${closed ? "\u{1F512} Guesses closed as of" : "⏳ Guesses close"} ${escapeHtml(deadlineEst)} ET.</div>` : ""}
+          ${guessBody}
+        </div>
+      `;
+    }
+
     function weekLockBannerHtml() {
       if (!weekLocked) {
         // Not locked yet -- tell people when picks WILL lock, so nobody's
@@ -447,6 +486,8 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
       </div>
 
       ${weekLockBannerHtml()}
+
+      ${tiebreakerCardHtml()}
 
       <div class="sticky-bar">
         <div style="text-align:center; font-weight:600;">
@@ -515,6 +556,8 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
     el.querySelector("#pdf-download-btn")?.addEventListener("click", onDownloadPdf);
     el.querySelector("#refresh-btn").addEventListener("click", () => loadScoresOnly());
     el.querySelector("#lock-btn").addEventListener("click", onLockIn);
+    el.querySelector("#tiebreaker-guess-input")?.addEventListener("input", (e) => { s.tiebreakerGuessInput = e.target.value; });
+    el.querySelector("#submit-tiebreaker-guess-btn")?.addEventListener("click", onSubmitTiebreakerGuess);
     el.querySelector("#auto-refresh-toggle").addEventListener("change", (e) => {
       s.autoRefresh = e.target.checked;
       setupAutoRefresh();
@@ -1033,6 +1076,48 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
     draw();
   }
 
+  async function onSubmitTiebreakerGuess() {
+    const raw = s.tiebreakerGuessInput.trim();
+    const val = Number(raw);
+    if (!raw || Number.isNaN(val) || val < 0) {
+      alert("Enter a valid guess (a non-negative number).");
+      return;
+    }
+    s.tiebreakerSaving = true; draw();
+    try {
+      const { error } = await supabase.from("tiebreaker_guesses").upsert(
+        { season_id: seasonId, user_id: user.id, guess: val },
+        { onConflict: "season_id,user_id" }
+      );
+      if (error) throw error;
+      s.myTiebreakerGuess = val;
+      s.tiebreakerGuessInput = String(val);
+    } catch (e) {
+      alert(e.message || "Couldn't save your guess.");
+    }
+    s.tiebreakerSaving = false;
+    draw();
+  }
+
+  // Season-level, not week-level -- loaded once in init(), not on every
+  // week switch. Mirrors app.py's matching card: fetches the game this
+  // season's tiebreaker is keyed to (if any) and my own existing guess,
+  // if I've already submitted one.
+  async function loadTiebreaker() {
+    const gameId = currentSeason?.tiebreaker_game_id;
+    if (!gameId || !seasonId) { s.tiebreakerGame = null; return; }
+    try {
+      const { data: game } = await supabase.from("games").select("id, display_text, week_number").eq("id", gameId).maybeSingle();
+      s.tiebreakerGame = game || null;
+      const { data: guessRow } = await supabase.from("tiebreaker_guesses").select("guess")
+        .eq("season_id", seasonId).eq("user_id", user.id).maybeSingle();
+      s.myTiebreakerGuess = guessRow ? Number(guessRow.guess) : null;
+      s.tiebreakerGuessInput = guessRow ? String(guessRow.guess) : "";
+    } catch (_) {
+      s.tiebreakerGame = null;
+    }
+  }
+
   async function onDownloadPdf() {
     const btn = el.querySelector("#pdf-download-btn");
     if (btn) { btn.disabled = true; btn.textContent = "Building\u2026"; }
@@ -1236,6 +1321,7 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
       if (!weeks.length) { s.loading = false; draw(); return; }
       s.week = weeks.includes(s.week) ? s.week : weeks[0];
       setSharedWeek(s.week);
+      await loadTiebreaker();
       await loadWeek();
     } catch (e) {
       s.loading = false;

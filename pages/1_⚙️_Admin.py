@@ -69,6 +69,53 @@ def get_current_season_id():
     return season["id"] if season else None
 
 
+# Tiebreaker chain: leagues.tiebreaker_rules is an ordered list of up to 3
+# methods, tried in order until a tie breaks; an empty list means "no
+# tiebreaker" -- tied players share a place, exactly today's behavior.
+# Shared between Create League and Edit League so the two forms can never
+# drift apart on labels/descriptions.
+TIEBREAKER_LABELS = {
+    "head_to_head": "🤝 Head-to-Head Record",
+    "margin": "📊 Cumulative Spread Margin",
+    "score_guess": "🎯 Score-Guess Game",
+}
+TIEBREAKER_DESCRIPTIONS = {
+    None: "Ties aren't broken by this step — tied players stay tied and share the placement.",
+    "head_to_head": "Among the tied players, whoever won more of the games where their picks against each other were different.",
+    "margin": "Whoever beat the spread by the most points in total, added up across every graded pick all season.",
+    "score_guess": "Whoever's single guess at a designated game's combined final score lands closest, among players still tied.",
+}
+TIEBREAKER_NONE_LABEL = "— Don't use —"
+
+
+def render_tiebreaker_picker(key_prefix, current_rules):
+    """Three ordered dropdowns (method 1/2/3), each offering only methods
+    not already picked by an earlier dropdown, plus "-- Don't use --" to
+    end the chain early (or to skip it entirely at #1). Returns the
+    resulting ordered list, ready to pass as p_tiebreaker_rules.
+    current_rules is the league's existing leagues.tiebreaker_rules (a
+    list, possibly empty) used to preselect each dropdown."""
+    current_rules = current_rules or []
+    chosen = []
+    st.caption("Tried in order until the tie breaks. Leave blank for no tiebreaker — tied players will share the placement, same as today.")
+    all_methods = ["head_to_head", "margin", "score_guess"]
+    for i in range(3):
+        available = [m for m in all_methods if m not in chosen]
+        options = [TIEBREAKER_NONE_LABEL] + [TIEBREAKER_LABELS[m] for m in available]
+        default_method = current_rules[i] if i < len(current_rules) and current_rules[i] in available else None
+        default_index = options.index(TIEBREAKER_LABELS[default_method]) if default_method else 0
+        picked_label = st.selectbox(
+            f"Tiebreaker #{i + 1}:", options=options, index=default_index, key=f"{key_prefix}_tiebreaker_{i}",
+        )
+        if picked_label == TIEBREAKER_NONE_LABEL:
+            st.caption(TIEBREAKER_DESCRIPTIONS[None])
+            break
+        picked_method = available[options.index(picked_label) - 1]
+        chosen.append(picked_method)
+        st.caption(TIEBREAKER_DESCRIPTIONS[picked_method])
+    return chosen
+
+
 def get_user_leagues(uid):
     """Every league this user belongs to, with their role in each
     (league_members joined to leagues)."""
@@ -1393,6 +1440,89 @@ with tab_picks:
                 st.success("Notice posted.")
                 st.rerun()
 
+    st.write("---")
+
+    # 6d. TIEBREAKER GAME -- only relevant if this league's tiebreaker chain
+    # (set in the Leagues tab's Edit League panel) includes the
+    # score-guess method; the game/deadline set here is what app.py's and
+    # docs/js/app.js's player-facing guess card point at, and what the
+    # standings tie-break resolution (Leaderboard.py / leaderboard.js)
+    # reads back. Per-season (not per-league) since the actual game --
+    # usually a bowl game or championship -- often isn't known until
+    # partway through the season.
+    st.subheader("🎯 Tiebreaker Game")
+    st.caption(
+        "Only used if this league's tiebreaker chain includes the score-guess method (set under the "
+        "Leagues tab). Players guess the combined final score of the game you pick here; closest guess "
+        "wins among players still tied once the season ends."
+    )
+
+    _tb_season_id = get_current_season_id()
+    _tb_season_row = supabase.table("seasons").select("tiebreaker_game_id, tiebreaker_guess_deadline").eq("id", _tb_season_id).maybe_single().execute().data or {}
+    _tb_games = (
+        supabase.table("games").select("id, display_text, week_number, kickoff_time")
+        .eq("season_id", _tb_season_id).order("week_number").order("kickoff_time").execute().data or []
+    )
+    _tb_games_by_id = {g["id"]: g for g in _tb_games}
+    _tb_current_game = _tb_games_by_id.get(_tb_season_row.get("tiebreaker_game_id"))
+
+    if _tb_current_game:
+        _tb_deadline_str = "no deadline set"
+        if _tb_season_row.get("tiebreaker_guess_deadline"):
+            _tb_deadline_dt = datetime.fromisoformat(_tb_season_row["tiebreaker_guess_deadline"].replace("Z", "+00:00"))
+            _tb_deadline_est = _tb_deadline_dt.astimezone(ZoneInfo("America/New_York"))
+            _tb_deadline_str = _tb_deadline_est.strftime("%a %m/%d %I:%M %p ET").replace(" 0", " ")
+        st.info(f"🎯 Week {_tb_current_game['week_number']}: **{_tb_current_game['display_text']}** — guesses close {_tb_deadline_str}")
+        if st.button("Remove tiebreaker game", key="remove_tiebreaker_game"):
+            supabase.rpc("remove_season_tiebreaker_game", {"p_season_id": _tb_season_id}).execute()
+            st.success("Tiebreaker game removed (any guesses already submitted were cleared too).")
+            st.rerun()
+    else:
+        st.caption("No tiebreaker game set for this season.")
+
+    with st.expander("Set / change the tiebreaker game"):
+        if not _tb_games:
+            st.caption("No games exist for this season yet — add games before setting a tiebreaker game.")
+        else:
+            _tb_default_index = next(
+                (i for i, g in enumerate(_tb_games) if g["id"] == _tb_season_row.get("tiebreaker_game_id")), 0
+            )
+            _tb_picked_game = st.selectbox(
+                "Which game:", options=_tb_games,
+                index=_tb_default_index,
+                format_func=lambda g: f"Week {g['week_number']}: {g['display_text']}",
+                key="tiebreaker_game_select",
+            )
+            _tb_default_deadline_dt = datetime.now(ZoneInfo("America/New_York")) + timedelta(days=1)
+            if _tb_season_row.get("tiebreaker_guess_deadline"):
+                _tb_default_deadline_dt = datetime.fromisoformat(
+                    _tb_season_row["tiebreaker_guess_deadline"].replace("Z", "+00:00")
+                ).astimezone(ZoneInfo("America/New_York"))
+            col_tb_date, col_tb_time = st.columns(2)
+            with col_tb_date:
+                _tb_deadline_date = st.date_input("Deadline date", value=_tb_default_deadline_dt.date(), key="tiebreaker_deadline_date")
+            with col_tb_time:
+                _tb_deadline_time = st.time_input(
+                    "Deadline time", value=_tb_default_deadline_dt.time().replace(second=0, microsecond=0),
+                    key="tiebreaker_deadline_time",
+                )
+            st.caption("Eastern time. Players can submit or change their guess any time before this.")
+            if st.button("🎯 Set Tiebreaker Game", key="set_tiebreaker_game", type="primary"):
+                _tb_deadline_local = datetime.combine(_tb_deadline_date, _tb_deadline_time).replace(tzinfo=ZoneInfo("America/New_York"))
+                _tb_deadline_utc = _tb_deadline_local.astimezone(timezone.utc)
+                try:
+                    supabase.rpc("set_season_tiebreaker_game", {
+                        "p_season_id": _tb_season_id,
+                        "p_game_id": _tb_picked_game["id"],
+                        "p_deadline": _tb_deadline_utc.isoformat(),
+                    }).execute()
+                    st.success("Tiebreaker game set.")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Database error: {e}")
+
+    st.write("---")
+
     st.subheader("🔑 Pending Late Picks (Pick Lock Exceptions)")
     st.caption(
         "A player who picks after the week's lock doesn't get blocked -- their picks are saved here as "
@@ -2068,8 +2198,7 @@ with tab_grading:
                         picks_by_game_id.setdefault(p["game_id"], []).append(p)
 
                 games_to_upsert = []
-                winning_pick_ids = []
-                losing_pick_ids = []
+                picks_to_upsert = []
 
                 for g in games_in_week:
                     if g.get("status") == "final":
@@ -2157,24 +2286,112 @@ with tab_grading:
 
                         pick_margin = (fav_score + locked_spread_num) - und_score
                         pick_winning_team = g.get("favorite_team") if pick_margin > 0 else g.get("underdog_team")
-                        if p.get("selected_team") == pick_winning_team:
-                            winning_pick_ids.append(p["id"])
-                        else:
-                            losing_pick_ids.append(p["id"])
+
+                        # picks.margin is signed from THIS PLAYER'S own
+                        # perspective (positive = their pick beat the
+                        # spread by that many points, negative = it
+                        # missed by that many) -- not pick_margin itself,
+                        # which is always relative to the favorite. Powers
+                        # the cumulative-spread-margin season tiebreaker
+                        # (see leagues.tiebreaker_rules); summing this
+                        # column across a player's picks is exactly "total
+                        # points beaten the spread by, all season."
+                        picked_favorite = p.get("selected_team") == g.get("favorite_team")
+                        player_margin = pick_margin if picked_favorite else -pick_margin
+
+                        picks_to_upsert.append({
+                            **p,
+                            "result": "win" if p.get("selected_team") == pick_winning_team else "loss",
+                            "margin": player_margin,
+                        })
 
                     graded_count += 1
 
                 if games_to_upsert:
                     supabase.table("games").upsert(games_to_upsert).execute()
-                if winning_pick_ids:
-                    supabase.table("picks").update({"result": "win"}).in_("id", winning_pick_ids).execute()
-                if losing_pick_ids:
-                    supabase.table("picks").update({"result": "loss"}).in_("id", losing_pick_ids).execute()
+                if picks_to_upsert:
+                    # Full rows (picks_by_game_id came from a select("*")
+                    # a few lines up), not just the changed fields -- same
+                    # NOT-NULL-on-every-INSERT-column reason games_to_upsert
+                    # above spreads the full row in too.
+                    supabase.table("picks").upsert(picks_to_upsert).execute()
 
             st.success(
                 f"Graded {graded_count} newly-final game(s) for Week {grade_week_num}. "
                 f"{already_final_count} were already graded, {still_pending_count} still in progress or not yet started."
             )
+
+    st.write("---")
+
+    # 8b. RECOMPUTE PICK MARGINS -- a one-time backfill tool, not something
+    # that needs running after every grading pass: the grading loop above
+    # (and the grade-games edge function) already write picks.margin going
+    # forward for every pick they grade. This exists for picks graded
+    # BEFORE that column existed, or any pick that's somehow missing it --
+    # so turning the cumulative-spread-margin tiebreaker on mid-season
+    # still works correctly for weeks already in the books, with no need
+    # to re-grade them. Uses the exact same formula as the grading loop,
+    # just reading each already-final game's own (self-healed) stored
+    # favorite_team_home/scores instead of re-fetching ESPN.
+    with st.expander("🔁 Recompute Pick Margins"):
+        st.caption(
+            "Backfills picks.margin for every graded pick in the current season, using the same "
+            "formula the grading loop above uses going forward. Doesn't touch result (win/loss) -- "
+            "only fills in margin. Safe to run any time, including repeatedly."
+        )
+        if st.button("Recompute margins for this season", key="recompute_pick_margins_btn"):
+            _rpm_season_id = get_current_season_id()
+            _rpm_games = supabase.table("games").select("*").eq("season_id", _rpm_season_id).eq("status", "final").execute().data or []
+            _rpm_games_by_id = {g["game_id"]: g for g in _rpm_games}
+            if not _rpm_games:
+                st.info("No graded games in this season yet.")
+            else:
+                with st.spinner("Recomputing..."):
+                    # Paginated, not a single unscoped select() -- Supabase's
+                    # API caps an unfiltered select at 1000 rows, which would
+                    # silently truncate a season with enough picks (same bug
+                    # class as the old Leaderboard page query).
+                    _rpm_game_ids = list(_rpm_games_by_id.keys())
+                    _rpm_picks = []
+                    _rpm_offset = 0
+                    _rpm_page_size = 1000
+                    while True:
+                        _rpm_batch = (
+                            supabase.table("picks").select("*").in_("game_id", _rpm_game_ids)
+                            .range(_rpm_offset, _rpm_offset + _rpm_page_size - 1).execute().data or []
+                        )
+                        _rpm_picks.extend(_rpm_batch)
+                        if len(_rpm_batch) < _rpm_page_size:
+                            break
+                        _rpm_offset += _rpm_page_size
+
+                    _rpm_updates = []
+                    for p in _rpm_picks:
+                        g = _rpm_games_by_id.get(p["game_id"])
+                        if not g or g.get("home_score") is None or g.get("away_score") is None:
+                            continue
+                        _rpm_spread_str = (p.get("spread_at_pick") or g.get("spread_value") or "").rsplit(" ", 1)[-1]
+                        try:
+                            _rpm_spread_num = float(_rpm_spread_str)
+                        except ValueError:
+                            _rpm_spread_num = 0.0
+                        _rpm_fav_is_home = bool(g.get("favorite_team_home"))
+                        _rpm_fav_score = g["home_score"] if _rpm_fav_is_home else g["away_score"]
+                        _rpm_und_score = g["away_score"] if _rpm_fav_is_home else g["home_score"]
+                        _rpm_pick_margin = (_rpm_fav_score + _rpm_spread_num) - _rpm_und_score
+                        _rpm_picked_favorite = p.get("selected_team") == g.get("favorite_team")
+                        _rpm_player_margin = _rpm_pick_margin if _rpm_picked_favorite else -_rpm_pick_margin
+                        _rpm_updates.append({**p, "margin": _rpm_player_margin})
+
+                    if _rpm_updates:
+                        # Chunked -- a single upsert call with a whole
+                        # season's worth of picks at once risks the request
+                        # body getting too large for a long season with a
+                        # lot of players.
+                        _rpm_chunk_size = 500
+                        for i in range(0, len(_rpm_updates), _rpm_chunk_size):
+                            supabase.table("picks").upsert(_rpm_updates[i:i + _rpm_chunk_size]).execute()
+                    st.success(f"Recomputed margin for {len(_rpm_updates)} graded pick(s).")
 
     st.write("---")
 
@@ -3364,6 +3581,8 @@ with tab_leagues:
         st.error("No current season for this league.")
     else:
         _edit_name = st.text_input("League name:", value=CURRENT_LEAGUE["name"], key="edit_league_name")
+        _edit_league_row = supabase.table("leagues").select("tiebreaker_rules").eq("id", CURRENT_LEAGUE_ID).maybe_single().execute().data or {}
+        _edit_tiebreaker_current = _edit_league_row.get("tiebreaker_rules") or []
 
         st.markdown("**Current Season**")
         st.caption("These apply to the season already in progress — changing them doesn't touch past weeks' games or picks.")
@@ -3405,6 +3624,13 @@ with tab_leagues:
             )
             _edit_season_weeks = None
 
+        st.markdown("**🏆 Tiebreaker (season-end)**")
+        st.caption(
+            "Resolves ties in the final season standings once the last week is fully graded — "
+            "no need to close the league out first."
+        )
+        _edit_tiebreaker_rules = render_tiebreaker_picker("edit_league", _edit_tiebreaker_current)
+
         if st.button("Save Changes", key="save_league_settings_btn"):
             _lock_offset_str_stripped = _edit_lock_offset_str.strip()
             _edit_lock_offset_minutes = None
@@ -3431,6 +3657,7 @@ with tab_leagues:
                         "p_sync_leagues": _edit_sync_list,
                         "p_default_lock_offset_minutes": _edit_lock_offset_minutes,
                         "p_season_weeks": int(_edit_season_weeks) if _edit_season_weeks is not None else None,
+                        "p_tiebreaker_rules": _edit_tiebreaker_rules,
                     }).execute()
                     st.success("League settings saved!")
                     st.rerun()
@@ -3454,12 +3681,17 @@ with tab_leagues:
 
         with st.expander("➕ Create a League"):
             new_league_name = st.text_input("League name:", key="new_league_name", placeholder="e.g. Downtown Dynasty")
+            st.markdown("**🏆 Tiebreaker (season-end)**")
+            _new_league_tiebreaker_rules = render_tiebreaker_picker("new_league", [])
             if st.button("Create League", key="create_league_btn"):
                 if not new_league_name.strip():
                     st.error("Enter a league name.")
                 else:
                     try:
-                        supabase.rpc("create_league", {"p_name": new_league_name.strip()}).execute()
+                        supabase.rpc("create_league", {
+                            "p_name": new_league_name.strip(),
+                            "p_tiebreaker_rules": _new_league_tiebreaker_rules,
+                        }).execute()
                         st.success(f"Created **{new_league_name.strip()}**! Switch to it above to set up its first season.")
                         st.rerun()
                     except Exception as e:

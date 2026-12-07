@@ -845,6 +845,57 @@ try:
 except Exception:
     pass  # non-critical -- never block the page over this
 
+# Season tiebreaker guess card -- only appears once an admin has set a
+# tiebreaker game for this season (Admin page, Picks tab, "Tiebreaker
+# Game" section). Not a blocking dialog -- a player can submit or change
+# their guess any time before the deadline, same spirit as picks
+# themselves. Self-only insert/update is enforced server-side by
+# tiebreaker_guesses' own RLS policies, so this upsert mirrors picks'
+# own upsert call above almost exactly.
+try:
+    if CURRENT_SEASON and CURRENT_SEASON.get("tiebreaker_game_id"):
+        _tb_game = supabase.table("games").select("display_text, week_number, kickoff_time").eq("id", CURRENT_SEASON["tiebreaker_game_id"]).maybe_single().execute().data
+        if _tb_game:
+            _tb_deadline_dt = None
+            if CURRENT_SEASON.get("tiebreaker_guess_deadline"):
+                _tb_deadline_dt = datetime.fromisoformat(CURRENT_SEASON["tiebreaker_guess_deadline"].replace("Z", "+00:00"))
+            _tb_closed = _tb_deadline_dt is not None and datetime.now(timezone.utc) >= _tb_deadline_dt
+            _tb_my_guess_row = (
+                supabase.table("tiebreaker_guesses").select("guess")
+                .eq("season_id", CURRENT_SEASON_ID).eq("user_id", user.id).maybe_single().execute().data
+            )
+            with st.container(border=True):
+                st.markdown("**🎯 Season Tiebreaker**")
+                st.caption(f"Week {_tb_game['week_number']}: {_tb_game['display_text']} — guess the combined final score (both teams' points added together).")
+                if _tb_deadline_dt:
+                    _tb_deadline_str = _tb_deadline_dt.astimezone(ZoneInfo("America/New_York")).strftime("%a %m/%d %I:%M %p ET").replace(" 0", " ")
+                    if _tb_closed:
+                        st.caption(f"🔒 Guesses closed as of {_tb_deadline_str}.")
+                    else:
+                        st.caption(f"⏳ Guesses close {_tb_deadline_str}.")
+                if _tb_closed:
+                    if _tb_my_guess_row:
+                        st.caption(f"Your guess: **{_tb_my_guess_row['guess']:g}**")
+                    else:
+                        st.caption("You didn't submit a guess.")
+                else:
+                    _tb_guess_default = float(_tb_my_guess_row["guess"]) if _tb_my_guess_row else 0.0
+                    _tb_guess_input = st.number_input(
+                        "Your guess (combined final score):", min_value=0.0, step=1.0,
+                        value=_tb_guess_default, key="tiebreaker_guess_input",
+                    )
+                    if st.button("Submit Guess", key="submit_tiebreaker_guess"):
+                        try:
+                            supabase.table("tiebreaker_guesses").upsert({
+                                "season_id": CURRENT_SEASON_ID, "user_id": user.id, "guess": _tb_guess_input,
+                            }, on_conflict="season_id,user_id").execute()
+                            st.success("Guess submitted!")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Database error: {e}")
+except Exception:
+    pass  # non-critical -- never block the page over this
+
 # game_week_status pre-aggregates one row per week instead of one row
 # per game -- same reason picks_week_tallies exists: an unfiltered pull
 # of the whole games table would silently truncate at Supabase's

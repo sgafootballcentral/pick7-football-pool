@@ -3,7 +3,128 @@ import { getSharedWeek, setSharedWeek } from "./weekState.js";
 
 const MEDALS = { 1: "\u{1F947}", 2: "\u{1F948}", 3: "\u{1F949}" };
 
-export function renderLeaderboard(el, { supabase, user, username, unreadDmSenders, markDmRead, currentSeason }) {
+// Mirrors pages/2_🏆_Leaderboard.py's TIEBREAKER_SHORT_LABELS exactly --
+// keep these in sync if either side's labels ever change.
+const TIEBREAKER_SHORT_LABELS = {
+  head_to_head: "Head-to-Head",
+  margin: "Cumulative Margin",
+  score_guess: "Score Guess",
+};
+
+// Supabase's API caps an unfiltered select at 1000 rows -- a season with
+// enough picks would silently truncate past that, same bug class
+// picks_week_tallies exists to avoid for win/loss tallies. The tiebreaker
+// math needs raw per-pick data that view doesn't carry, so it pages
+// through instead.
+async function fetchAllRows(supabase, table, selectCols, seasonId) {
+  let rows = [];
+  let offset = 0;
+  const pageSize = 1000;
+  for (;;) {
+    const { data, error } = await supabase.from(table).select(selectCols).eq("season_id", seasonId).range(offset, offset + pageSize - 1);
+    if (error) throw error;
+    rows = rows.concat(data || []);
+    if (!data || data.length < pageSize) break;
+    offset += pageSize;
+  }
+  return rows;
+}
+
+// Returns {username: score} for this rule, higher = better, among just
+// these (currently tied) usernames -- or null if this rule can't be
+// applied at all right now (e.g. no tiebreaker game configured), in which
+// case the caller moves on to the next rule in the chain untouched. A
+// per-player null score (only possible for score_guess) means THAT player
+// couldn't be scored (no guess submitted). Mirrors
+// pages/2_🏆_Leaderboard.py's _tiebreaker_scores() exactly.
+function tiebreakerScores(rule, usernames, ctx) {
+  const uset = new Set(usernames);
+
+  if (rule === "head_to_head") {
+    const byGame = {};
+    for (const p of ctx.picks) {
+      if (!uset.has(p.username)) continue;
+      (byGame[p.game_id] ||= {})[p.username] = p.selected_team;
+    }
+    const h2h = {};
+    for (const u of usernames) h2h[u] = 0;
+    for (const gameId in byGame) {
+      const picksMap = byGame[gameId];
+      const winningTeam = ctx.gamesById[gameId]?.winning_team;
+      if (!winningTeam) continue;
+      const players = Object.keys(picksMap);
+      for (let i = 0; i < players.length; i++) {
+        for (let j = i + 1; j < players.length; j++) {
+          const a = players[i], b = players[j];
+          if (picksMap[a] === picksMap[b]) continue; // same pick -- doesn't separate them
+          if (picksMap[a] === winningTeam) h2h[a]++;
+          else if (picksMap[b] === winningTeam) h2h[b]++;
+        }
+      }
+    }
+    return h2h;
+  }
+
+  if (rule === "margin") {
+    const totals = {};
+    for (const u of usernames) totals[u] = 0;
+    for (const p of ctx.picks) {
+      if (uset.has(p.username) && p.margin != null) totals[p.username] += Number(p.margin);
+    }
+    return totals;
+  }
+
+  if (rule === "score_guess") {
+    if (ctx.finalTotal == null) return null;
+    const result = {};
+    for (const u of usernames) {
+      const guess = ctx.guessesByUsername[u];
+      result[u] = guess == null ? null : -Math.abs(Number(guess) - ctx.finalTotal);
+    }
+    return result;
+  }
+
+  return null;
+}
+
+// Returns an ORDERED list of [members, decidedByLabel] -- members is a
+// still-tied cluster (size 1 once fully resolved), decidedByLabel is
+// which method separated this cluster from the others at the step that
+// did it (null if the whole chain ran out and this cluster of size > 1 is
+// still tied, same as today's "share a place" behavior). Mirrors
+// pages/2_🏆_Leaderboard.py's resolve_tiebreaker_groups() exactly.
+function resolveTiebreakerGroups(tiedUsernames, rules, ctx) {
+  if (tiedUsernames.length <= 1) return [[tiedUsernames.slice(), null]];
+  if (!rules.length) return [[tiedUsernames.slice(), null]];
+
+  const [rule, ...remainingRules] = rules;
+  const scores = tiebreakerScores(rule, tiedUsernames, ctx);
+  if (scores == null) return resolveTiebreakerGroups(tiedUsernames, remainingRules, ctx);
+
+  const ordered = [...tiedUsernames].sort((a, b) => {
+    const sa = scores[a] ?? null, sb = scores[b] ?? null;
+    if ((sa === null) !== (sb === null)) return sa === null ? 1 : -1;
+    if (sa === null && sb === null) return 0;
+    return sb - sa;
+  });
+  const buckets = [];
+  for (const u of ordered) {
+    const v = scores[u] ?? null;
+    const last = buckets[buckets.length - 1];
+    if (last && v !== null && last.v === v) last.members.push(u);
+    else buckets.push({ v, members: [u] });
+  }
+
+  const label = TIEBREAKER_SHORT_LABELS[rule] || rule;
+  const result = [];
+  for (const { members } of buckets) {
+    if (members.length === 1) result.push([members, label]);
+    else result.push(...resolveTiebreakerGroups(members, remainingRules, ctx));
+  }
+  return result;
+}
+
+export function renderLeaderboard(el, { supabase, user, username, unreadDmSenders, markDmRead, currentSeason, currentLeague }) {
   // Falls back to Week 1 only if the Picks tab hasn't set a week yet this
   // session (Picks is the default tab, so in practice this almost always
   // already reflects whatever week the player was just looking at there).
@@ -12,6 +133,8 @@ export function renderLeaderboard(el, { supabase, user, username, unreadDmSender
     seasons: [], selectedSeasonId: currentSeason?.id ?? null,
     profile: null, // { userId, username } when the profile sheet is open
     dm: null, // { otherId, otherUsername, messages, loading } when a DM thread is open
+    tiebreakerRules: [], // this league's leagues.tiebreaker_rules, refreshed by loadStandings()
+    tiebreakCtx: null, // {picks, gamesById, finalTotal, guessesByUsername} -- only set once a chain is configured AND the season's last week is fully graded
   };
   let dmTimer = null;
 
@@ -66,6 +189,38 @@ export function renderLeaderboard(el, { supabase, user, username, unreadDmSender
       if (r.wins !== lastWins) { lastPlace = i + 1; lastWins = r.wins; }
       r.place = lastPlace;
     });
+
+    const winsCounts = {};
+    for (const r of standings) winsCounts[r.wins] = (winsCounts[r.wins] || 0) + 1;
+    const hasTies = Object.values(winsCounts).some((c) => c > 1);
+    let tiebreakApplied = false;
+
+    // Season-end tiebreakers -- mirrors pages/2_\u{1F3C6}_Leaderboard.py's own
+    // resolve_tiebreaker_groups exactly. s.tiebreakCtx is only set once
+    // this league has a chain configured AND loadTiebreakers() determined
+    // the season's last week is fully graded.
+    if (s.tiebreakCtx) {
+      const byWins = {};
+      for (const r of standings) (byWins[r.wins] ||= []).push(r);
+      for (const wins in byWins) {
+        const group = byWins[wins];
+        if (group.length <= 1) continue;
+        const byUsername = {};
+        for (const r of group) byUsername[r.username] = r;
+        const tiedUsernames = group.map((r) => r.username);
+        let placeCounter = group[0].place;
+        for (const [members, label] of resolveTiebreakerGroups(tiedUsernames, s.tiebreakerRules, s.tiebreakCtx)) {
+          for (const u of members) {
+            const r = byUsername[u];
+            r.place = placeCounter;
+            if (label) r.tiebreakLabel = label;
+          }
+          placeCounter += members.length;
+        }
+      }
+      standings.sort((a, b) => a.place - b.place || b.wins - a.wins);
+      tiebreakApplied = true;
+    }
 
     // Rank change vs. the standings as of the week before the most recent
     // one with any graded games -- a lightweight "last week" comparison
@@ -219,6 +374,10 @@ export function renderLeaderboard(el, { supabase, user, username, unreadDmSender
         </select>
       </div>
 
+      ${tiebreakApplied
+        ? `<div class="hint" style="margin-bottom:8px;">\u{1F3C6} Season complete — ties broken using: ${s.tiebreakerRules.map((r) => escapeHtml(TIEBREAKER_SHORT_LABELS[r] || r)).join(" → ")}. Players still listed at the same place remain tied even after the full chain.</div>`
+        : (s.tiebreakerRules.length && hasTies ? `<div class="hint" style="margin-bottom:8px;">ℹ️ This league's tiebreaker chain will apply to these ties once the season is complete.</div>` : "")}
+
       ${podiumGroups.length ? `<div class="podium">${visualOrder.map(podiumTierHtml).join("")}</div>` : ""}
 
       <div style="overflow-x:auto;">
@@ -234,7 +393,7 @@ export function renderLeaderboard(el, { supabase, user, username, unreadDmSender
                   <div class="rank-num">${MEDALS[r.place] || r.place}</div>
                   ${rankChipHtml(r)}
                 </td>
-                <td><span class="player-with-avatar"><span class="avatar-circle-sm">${avatarInnerHtml(s.avatars[r.username]?.url, s.avatars[r.username]?.monogram, r.username)}</span>${escapeHtml(r.username)}${isMe ? ` <span class="hint">(you)</span>` : ""}${unreadDmSenders?.[r.user_id] ? `<span class="dm-unread-dot" title="New message"></span>` : ""}</span></td>
+                <td><span class="player-with-avatar"><span class="avatar-circle-sm">${avatarInnerHtml(s.avatars[r.username]?.url, s.avatars[r.username]?.monogram, r.username)}</span>${escapeHtml(r.username)}${isMe ? ` <span class="hint">(you)</span>` : ""}${unreadDmSenders?.[r.user_id] ? `<span class="dm-unread-dot" title="New message"></span>` : ""}${r.tiebreakLabel ? `<div class="hint" style="font-size:0.72rem;">${escapeHtml(r.tiebreakLabel)}</div>` : ""}</span></td>
                 <td>${r.wins} | ${r.losses}</td>
                 <td>${wk.wins} | ${wk.losses}</td>
                 <td>${(r.winPct * 100).toFixed(1)}%</td>
@@ -559,12 +718,74 @@ export function renderLeaderboard(el, { supabase, user, username, unreadDmSender
       if (error) throw error;
       s.picksData = data || [];
       s.avatars = avatars;
+      await loadTiebreakers();
       s.loading = false;
       draw();
     } catch (e) {
       s.loading = false;
       s.error = e.message || "Couldn't load standings.";
       draw();
+    }
+  }
+
+  // Season-end tiebreakers -- only prefetches the extra data (raw picks,
+  // games, guesses) once this league has a chain configured AND the
+  // season's last week is fully graded (mirrors checkWeekRecap()'s own
+  // "completed week" check, just pinned to the season's final week).
+  // draw() stays synchronous -- it just reads whatever this already
+  // resolved into s.tiebreakerRules/s.tiebreakCtx.
+  async function loadTiebreakers() {
+    s.tiebreakerRules = [];
+    s.tiebreakCtx = null;
+    if (!currentLeague?.id || s.selectedSeasonId == null) return;
+    try {
+      const { data: leagueRow } = await supabase.from("leagues").select("tiebreaker_rules").eq("id", currentLeague.id).maybeSingle();
+      const rules = leagueRow?.tiebreaker_rules || [];
+      if (!rules.length) return;
+
+      const seasonMeta = s.seasons.find((se) => se.id === s.selectedSeasonId);
+      const seasonWeeks = seasonMeta?.season_weeks;
+      if (!seasonWeeks) return;
+
+      const { data: lastWeekGames } = await supabase.from("games").select("status")
+        .eq("season_id", s.selectedSeasonId).eq("week_number", seasonWeeks);
+      const seasonComplete = !!(lastWeekGames && lastWeekGames.length && lastWeekGames.every((g) => g.status === "final"));
+      s.tiebreakerRules = rules;
+      if (!seasonComplete) return;
+
+      const [{ data: seasonRow }, picksRows, gamesRows] = await Promise.all([
+        supabase.from("seasons").select("tiebreaker_game_id").eq("id", s.selectedSeasonId).maybeSingle(),
+        fetchAllRows(supabase, "picks", "username, game_id, selected_team, margin", s.selectedSeasonId),
+        fetchAllRows(supabase, "games", "game_id, winning_team", s.selectedSeasonId),
+      ]);
+
+      let finalTotal = null;
+      // Built from this season's own picks_week_tallies rows (already
+      // fetched above into s.picksData) rather than a separate, unscoped
+      // players query -- every player with a tiebreaker guess has at
+      // least one pick this season, so this covers everyone who matters.
+      const usernameById = {};
+      for (const r of s.picksData) usernameById[r.user_id] = r.username;
+      const guessesByUsername = {};
+      if (seasonRow?.tiebreaker_game_id) {
+        const { data: tbGame } = await supabase.from("games").select("status, home_score, away_score")
+          .eq("id", seasonRow.tiebreaker_game_id).maybeSingle();
+        if (tbGame && tbGame.status === "final" && tbGame.home_score != null && tbGame.away_score != null) {
+          finalTotal = Number(tbGame.home_score) + Number(tbGame.away_score);
+        }
+        const { data: guessRows } = await supabase.from("tiebreaker_guesses").select("user_id, guess").eq("season_id", s.selectedSeasonId);
+        for (const g of guessRows || []) {
+          const uname = usernameById[g.user_id];
+          if (uname) guessesByUsername[uname] = g.guess;
+        }
+      }
+
+      const gamesById = {};
+      for (const g of gamesRows) gamesById[g.game_id] = g;
+      s.tiebreakCtx = { picks: picksRows, gamesById, finalTotal, guessesByUsername };
+    } catch (_) {
+      s.tiebreakerRules = [];
+      s.tiebreakCtx = null;
     }
   }
 
