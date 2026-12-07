@@ -357,6 +357,20 @@ def show_number_picks_preview(preview_data):
             st.rerun()
 
 
+@st.dialog("📢 Notice")
+def show_admin_notice_dialog(notice, is_app_wide, league_name):
+    posted_dt = datetime.fromisoformat(notice["created_at"].replace("Z", "+00:00")).astimezone(ZoneInfo("America/New_York"))
+    posted_str = posted_dt.strftime("%a %m/%d").replace(" 0", " ")
+    st.caption(f"Posted {posted_str}" + (f" · {league_name}" if not is_app_wide and league_name else ""))
+    st.write(notice["message"])
+    if st.button("Got it!", use_container_width=True, type="primary"):
+        try:
+            supabase.table("notice_acknowledgments").insert({"notice_id": notice["id"], "user_id": user.id}).execute()
+        except Exception:
+            pass
+        st.rerun()
+
+
 @st.dialog("🔒 Your Picks Are Locked In!")
 def show_picks_recap(recap_rows):
     st.write("Here's what you picked for this week:")
@@ -801,6 +815,35 @@ with st.sidebar.expander("🔑 Join another league"):
 
 CURRENT_SEASON = get_current_season(CURRENT_LEAGUE_ID)
 CURRENT_SEASON_ID = CURRENT_SEASON["id"] if CURRENT_SEASON else None
+
+# Admin-postable notices (see the Admin page's "League Notice"/"App-Wide
+# Notice" sections) -- a blocking dialog for any notice this player hasn't
+# acknowledged yet, app-wide first then this league's own, one at a time.
+# Re-runs naturally pick up the next one in the queue: acknowledging calls
+# st.rerun(), this whole check runs again from scratch, and the
+# just-acked notice is now excluded -- same one-at-a-time behavior as the
+# PWA's matching popup in docs/js/app.js (checkAdminNotices/showNoticeModal).
+try:
+    _notice_rows = (
+        supabase.table("admin_notices")
+        .select("id, league_id, message, created_at")
+        .eq("active", True)
+        .or_(f"league_id.is.null,league_id.eq.{CURRENT_LEAGUE_ID}")
+        .order("league_id", desc=False, nullsfirst=True)
+        .order("created_at")
+        .execute()
+        .data
+        or []
+    )
+    if _notice_rows:
+        _acked_rows = supabase.table("notice_acknowledgments").select("notice_id").eq("user_id", user.id).execute().data or []
+        _acked_ids = {a["notice_id"] for a in _acked_rows}
+        _notice_queue = [n for n in _notice_rows if n["id"] not in _acked_ids]
+        if _notice_queue:
+            _next_notice = _notice_queue[0]
+            show_admin_notice_dialog(_next_notice, _next_notice["league_id"] is None, CURRENT_LEAGUE["name"])
+except Exception:
+    pass  # non-critical -- never block the page over this
 
 # game_week_status pre-aggregates one row per week instead of one row
 # per game -- same reason picks_week_tallies exists: an unfiltered pull

@@ -354,6 +354,73 @@ function ordinal(n) {
   return n + (s[(v - 20) % 10] || s[v] || s[0]);
 }
 
+// Admin-postable notices (see the Admin page's "League Notice" / "App-Wide
+// Notice" sections, pages/1_⚙️_Admin.py). Shows a blocking popup on app
+// open for any notice this player hasn't acknowledged yet -- an app-wide
+// one (league_id null) first, then this player's own league's notice, one
+// at a time, never stacked. Tracked in notice_acknowledgments per
+// (notice_id, user_id): acknowledging never resets or hides FUTURE
+// notices, it's a new row, so posting a brand new notice always shows
+// fresh even to someone who already acked an older one.
+async function checkAdminNotices() {
+  if (!state.user) return;
+  if (document.querySelector(".modal-backdrop")) return; // don't stack on another modal
+  try {
+    const leagueId = state.currentLeague?.id ?? null;
+    const orFilter = leagueId != null ? `league_id.is.null,league_id.eq.${leagueId}` : "league_id.is.null";
+    const { data: notices } = await supabase.from("admin_notices")
+      .select("id, league_id, message, created_at")
+      .eq("active", true)
+      .or(orFilter)
+      .order("league_id", { ascending: true, nullsFirst: true }) // app-wide (null) shows first
+      .order("created_at", { ascending: true });
+    if (!notices || !notices.length) return;
+
+    const { data: acks } = await supabase.from("notice_acknowledgments")
+      .select("notice_id").eq("user_id", state.user.id);
+    const ackedIds = new Set((acks || []).map((a) => a.notice_id));
+    const queue = notices.filter((n) => !ackedIds.has(n.id));
+    if (!queue.length) return;
+
+    showNoticeModal(queue);
+  } catch (_) {
+    /* non-critical -- never block login over this */
+  }
+}
+
+function showNoticeModal(queue) {
+  if (document.querySelector(".modal-backdrop")) return; // don't stack on top of another modal
+  const notice = queue[0];
+  const isAppWide = notice.league_id == null;
+  const postedStr = new Date(notice.created_at).toLocaleString("en-US", {
+    timeZone: "America/New_York", weekday: "short", month: "numeric", day: "numeric",
+  });
+
+  const wrap = document.createElement("div");
+  wrap.className = "modal-backdrop";
+  wrap.innerHTML = `
+    <div class="modal-sheet">
+      <h3 style="text-align:center; margin-top:0;">\u{1F4E2} ${isAppWide ? "App-wide notice" : "Notice from your league admin"}</h3>
+      <div class="card">
+        <div class="hint">Posted ${escapeHtml(postedStr)}${!isAppWide && state.currentLeague ? " \u00B7 " + escapeHtml(state.currentLeague.name) : ""}</div>
+        <div style="margin-top:6px; line-height:1.5;">${escapeHtml(notice.message)}</div>
+      </div>
+      <button class="btn btn-primary" id="notice-ack-btn" style="margin-top:4px;">Got it</button>
+    </div>
+  `;
+  document.body.appendChild(wrap);
+  wrap.querySelector("#notice-ack-btn").addEventListener("click", async () => {
+    wrap.remove();
+    try {
+      await supabase.from("notice_acknowledgments").insert({ notice_id: notice.id, user_id: state.user.id });
+    } catch (_) {
+      /* non-critical -- worst case it shows again next open */
+    }
+    const rest = queue.slice(1);
+    if (rest.length) showNoticeModal(rest);
+  });
+}
+
 // Once a week's games have all been graded, shows each player a one-time
 // "here's where you stand" popup the next time they log in -- their
 // record for that week, their season record, their current place, and
@@ -567,6 +634,7 @@ supabase.auth.onAuthStateChange((event, session) => {
   if (state.user && !state.recoveryMode) {
     refreshIdentity().then(async () => {
       render(); checkUnreadChat(); checkUnreadDm();
+      await checkAdminNotices();
       await checkWeekRecap();
       checkWeekKickoffPopup();
     });
