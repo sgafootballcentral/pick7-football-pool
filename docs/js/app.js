@@ -2340,6 +2340,12 @@ function openDeleteLeaguePanel() {
 // outgoing season. Opens as its own stacked modal.
 function openStartSeasonPanel(afterSave = render) {
   const nextYear = (state.currentSeason?.year || new Date().getFullYear()) + 1;
+  // Local (not UTC) today, so the start-date field defaults to the
+  // admin's actual calendar day rather than potentially the day before.
+  const todayIso = (() => {
+    const d = new Date();
+    return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  })();
   const panel = document.createElement("div");
   panel.className = "modal-backdrop";
   document.body.appendChild(panel);
@@ -2406,8 +2412,12 @@ function openStartSeasonPanel(afterSave = render) {
             <input type="number" id="start-season-weeks" value="16" min="1">
             <div class="hint">Number of weeks this season runs.</div>
           ` : `
+            <label style="font-size:0.82rem; color:var(--text-dim); margin-bottom:5px; display:block;">Start date</label>
+            <input type="date" id="start-season-start-date" value="${todayIso}">
+            <div class="hint" style="margin-bottom:10px;">When this season actually begins -- defaults to today, but change it if you're setting the league up ahead of time (e.g. open for sign-ups before playoffs start).</div>
+            <label style="font-size:0.82rem; color:var(--text-dim); margin-bottom:5px; display:block;">End date</label>
             <input type="date" id="start-season-end-date">
-            <div class="hint">We'll work out the number of weeks from today to this date.</div>
+            <div class="hint">We'll work out the number of weeks between the start and end dates.</div>
           `}
         </div>
         <div class="field">
@@ -2445,10 +2455,13 @@ function openStartSeasonPanel(afterSave = render) {
       if (lengthMode === "weeks") {
         seasonWeeks = parseInt(panel.querySelector("#start-season-weeks").value, 10);
       } else {
+        const startDateRaw = panel.querySelector("#start-season-start-date").value || todayIso;
         const endDateRaw = panel.querySelector("#start-season-end-date").value;
         if (!endDateRaw) { msg = "Pick an end date."; panelRedraw(); return; }
+        const startDate = new Date(startDateRaw + "T00:00:00");
         const endDate = new Date(endDateRaw + "T00:00:00");
-        seasonWeeks = Math.max(1, Math.ceil((endDate - new Date()) / (7 * 86400000)));
+        if (endDate <= startDate) { msg = "End date must be after the start date."; panelRedraw(); return; }
+        seasonWeeks = Math.max(1, Math.ceil((endDate - startDate) / (7 * 86400000)));
       }
 
       if (!year) {
