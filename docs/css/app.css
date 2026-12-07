@@ -39,7 +39,7 @@ body {
 #app {
   max-width: 640px;
   margin: 0 auto;
-  padding: 64px 14px calc(100px + var(--safe-bottom)) 14px;
+  padding: 64px 14px calc(150px + var(--safe-bottom)) 14px;
 }
 
 h1, h2, h3 { line-height: 1.25; }
