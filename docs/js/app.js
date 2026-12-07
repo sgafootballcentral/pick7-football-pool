@@ -2087,6 +2087,17 @@ function openEditLeaguePanel(afterSave = render) {
   let saving = false;
   let msg = "";
   let pickCountMode = season.pick_count_mode === "all" ? "all" : "exact";
+  // Mirrors openStartSeasonPanel: "weeks" keeps today's plain number-input
+  // behavior (the default, so nothing changes for existing leagues);
+  // "date" lets a super admin set start/end dates instead and have the
+  // week count worked out for them -- useful for fixing a season that was
+  // created with the wrong week count (e.g. created well ahead of a
+  // playoff start date).
+  let lengthMode = "weeks";
+  const todayIso = (() => {
+    const d = new Date();
+    return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  })();
 
   function panelRedraw() {
     const syncLeagues = season.sync_leagues || ["NFL", "CFB"];
@@ -2131,7 +2142,26 @@ function openEditLeaguePanel(afterSave = render) {
         ${state.isSuperAdmin ? `
           <div class="hint" style="margin-bottom:10px;">Changing this can add or remove weeks that may already have games or picks scheduled.</div>
           <div class="field">
-            <input type="number" id="edit-league-season-weeks" value="${season.season_weeks || 16}" min="1">
+            <div class="seg-toggle">
+              <div class="seg-toggle-opt">
+                <input type="radio" name="edit-league-len-mode" id="edit-league-len-weeks" ${lengthMode === "weeks" ? "checked" : ""}>
+                <label for="edit-league-len-weeks">By # of weeks</label>
+              </div>
+              <div class="seg-toggle-opt">
+                <input type="radio" name="edit-league-len-mode" id="edit-league-len-date" ${lengthMode === "date" ? "checked" : ""}>
+                <label for="edit-league-len-date">By end date</label>
+              </div>
+            </div>
+            ${lengthMode === "weeks" ? `
+              <input type="number" id="edit-league-season-weeks" value="${season.season_weeks || 16}" min="1">
+            ` : `
+              <label style="font-size:0.82rem; color:var(--text-dim); margin-bottom:5px; display:block;">Start date</label>
+              <input type="date" id="edit-league-start-date" value="${todayIso}">
+              <div class="hint" style="margin:6px 0 10px;">When this season actually begins.</div>
+              <label style="font-size:0.82rem; color:var(--text-dim); margin-bottom:5px; display:block;">End date</label>
+              <input type="date" id="edit-league-end-date">
+              <div class="hint" style="margin-top:6px;">We'll work out the number of weeks between the start and end dates.</div>
+            `}
           </div>
         ` : `
           <div class="hint" style="margin-bottom:10px;">🔒 Only the account's super admin can change this, since it can add or remove weeks that may already have games or picks scheduled.</div>
@@ -2151,6 +2181,8 @@ function openEditLeaguePanel(afterSave = render) {
     panel.querySelector("#edit-league-close-x")?.addEventListener("click", () => panel.remove());
     panel.querySelector("#edit-league-pick-exact")?.addEventListener("change", () => { pickCountMode = "exact"; panelRedraw(); });
     panel.querySelector("#edit-league-pick-all")?.addEventListener("change", () => { pickCountMode = "all"; panelRedraw(); });
+    panel.querySelector("#edit-league-len-weeks")?.addEventListener("change", () => { lengthMode = "weeks"; panelRedraw(); });
+    panel.querySelector("#edit-league-len-date")?.addEventListener("change", () => { lengthMode = "date"; panelRedraw(); });
     panel.querySelector("#edit-league-cancel-btn")?.addEventListener("click", () => panel.remove());
     panel.querySelector("#edit-league-save-btn")?.addEventListener("click", async () => {
       const name = (panel.querySelector("#edit-league-name").value || "").trim();
@@ -2161,8 +2193,21 @@ function openEditLeaguePanel(afterSave = render) {
         panel.querySelector("#edit-league-league-nfl").checked ? "NFL" : null,
         panel.querySelector("#edit-league-league-cfb").checked ? "CFB" : null,
       ].filter(Boolean);
-      const seasonWeeksInput = panel.querySelector("#edit-league-season-weeks");
-      const seasonWeeks = state.isSuperAdmin && seasonWeeksInput ? parseInt(seasonWeeksInput.value, 10) : null;
+      let seasonWeeks = null;
+      if (state.isSuperAdmin) {
+        if (lengthMode === "weeks") {
+          const seasonWeeksInput = panel.querySelector("#edit-league-season-weeks");
+          seasonWeeks = seasonWeeksInput ? parseInt(seasonWeeksInput.value, 10) : null;
+        } else {
+          const startDateRaw = panel.querySelector("#edit-league-start-date").value || todayIso;
+          const endDateRaw = panel.querySelector("#edit-league-end-date").value;
+          if (!endDateRaw) { msg = "Pick an end date."; panelRedraw(); return; }
+          const startDate = new Date(startDateRaw + "T00:00:00");
+          const endDate = new Date(endDateRaw + "T00:00:00");
+          if (endDate <= startDate) { msg = "End date must be after the start date."; panelRedraw(); return; }
+          seasonWeeks = Math.max(1, Math.ceil((endDate - startDate) / (7 * 86400000)));
+        }
+      }
 
       if (!name) {
         msg = "League name cannot be blank.";
