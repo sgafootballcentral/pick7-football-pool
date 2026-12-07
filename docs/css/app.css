@@ -774,6 +774,7 @@ tr.cmp-me { background: var(--bg-elevated); }
 .game-card-meta .spread { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; color: var(--text-dim); }
 .game-card-meta .time { font-size: 9px; color: var(--text-dim); margin-left: 6px; }
 .game-card-meta .spread-live { font-size: 9px; color: var(--accent); font-weight: 700; margin-top: 2px; }
+.game-card-meta .spread-locked-badge { font-size: 9px; color: var(--win); font-weight: 700; margin-top: 2px; }
 .game-card-meta .live-chip { display: inline-flex; align-items: center; gap: 4px; background: rgba(255,75,75,0.15); border-radius: 5px; padding: 2px 6px; }
 .game-card-meta .live-chip .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); display: inline-block; }
 .game-card-meta .live-chip .clock { font-size: 9px; color: var(--accent); font-weight: 700; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }

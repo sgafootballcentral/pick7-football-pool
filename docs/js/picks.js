@@ -659,6 +659,11 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
     // shown alongside it, labeled, so a mid-week market move never looks
     // like the real number changed.
     const lockedLine = g.spread_value || "0.0";
+    // Set once the lock-spreads cron freezes this week (see the Admin
+    // page's Spread Lock section) -- purely informational here, the
+    // actual freeze is enforced server-side (re-pulls and manual edits
+    // are blocked once this is set).
+    const spreadIsLocked = !!g.spread_locked_at;
     let liveMarketLine = null;
     let statusHtml = `<span class="status">\u{1F552} ${timeStr}</span>`;
     let favScoreHtml = "", undScoreHtml = "";
@@ -748,6 +753,7 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
             </div>
             <div class="game-card-meta">
               <span class="spread">${escapeHtml(lockedLine)}</span>${metaRightHtml}
+              ${spreadIsLocked ? `<div class="spread-locked-badge">🔒 Locked</div>` : ""}
               ${liveMarketLine ? `<div class="spread-live">Now: ${escapeHtml(liveMarketLine)}</div>` : ""}
             </div>
           </div>

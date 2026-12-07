@@ -1613,6 +1613,11 @@ else:
             # move never looks like the real number changed.
             locked_line = game.get("spread_value", "0.0")
             live_market_line = None
+            # Set once the lock-spreads cron freezes this week (see the
+            # Admin page's Spread Lock section) -- purely informational
+            # here, the actual freeze is enforced server-side (re-pulls and
+            # manual edits are blocked once this is set).
+            spread_is_locked = bool(game.get("spread_locked_at"))
 
             live_data = espn_scores.get(game["game_id"])
             if not live_data and game_graded and game.get("home_score") is not None and game.get("away_score") is not None:
@@ -1661,6 +1666,8 @@ else:
             with c_und: st.markdown(f"**{und_label}**{und_score_text}", unsafe_allow_html=True)
             with c_spr:
                 st.markdown(f"`{locked_line}`")
+                if spread_is_locked:
+                    st.caption("🔒 Locked")
                 if live_market_line:
                     st.caption(f"Now: {live_market_line}")
             with c_pck:

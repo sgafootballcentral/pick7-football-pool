@@ -739,6 +739,21 @@ with tab_setup:
 
     # 4. CHRONOLOGICAL DATE-DRIVEN AUTOMATED SYNCER
     def run_espn_sync(target_week: int, start_date, end_date):
+        # Spread Lock: once lock-spreads has stamped spread_locked_at on
+        # this week's games, re-pulling is blocked outright -- the whole
+        # point of locking is that the number everyone's picking against
+        # can't move again, not even by an accidental re-pull.
+        _spread_lock_check = supabase.table("games").select("spread_locked_at") \
+            .eq("week_number", target_week).eq("season_id", get_current_season_id()) \
+            .not_.is_("spread_locked_at", "null").limit(1).execute().data
+        if _spread_lock_check:
+            st.error(
+                f"🔒 Week {target_week}'s spreads are locked -- re-pulling is blocked so the number everyone's "
+                "picking against can't change. Remove the spread lock in the Spread Lock section below first "
+                "if you really need to re-pull this week."
+            )
+            return
+
         start_utc_str = datetime.combine(start_date, time.min).replace(tzinfo=timezone.utc).strftime("%Y%m%d")
         end_utc_str = datetime.combine(end_date, time.max).replace(tzinfo=timezone.utc).strftime("%Y%m%d")
 
@@ -1178,7 +1193,13 @@ with tab_setup:
                     else:
                         new_spread_str = nudge_off_whole_number(f"{team_token} {new_spread_num:.1f}")
                     try:
-                        supabase.table("games").update({"spread_value": new_spread_str}).eq("id", edit_game["id"]).execute()
+                        if edit_game.get("spread_locked_at"):
+                            st.error(
+                                f"🔒 Week {edit_spread_week}'s spreads are locked -- remove the spread lock "
+                                "first if you really need to change this game's spread."
+                            )
+                        else:
+                            supabase.table("games").update({"spread_value": new_spread_str}).eq("id", edit_game["id"]).execute()
                         st.success(f"Updated {edit_fav_t} vs {edit_und_t} to {edit_fav_t} {new_spread_num:+.1f}.")
                         st.rerun()
                     except Exception as e:
@@ -1260,6 +1281,64 @@ with tab_picks:
             }).execute()
             _confirm_str = lock_utc.astimezone(ZoneInfo("America/New_York")).strftime("%a %m/%d %I:%M %p ET").replace(" 0", " ")
             st.success(f"Picks for Week {lock_week} will lock at {_confirm_str}.")
+            st.rerun()
+
+    st.write("---")
+
+    # 6b. SPREAD LOCK -- a separate freeze from Pick Lock above. Pick Lock
+    # stops PLAYERS from submitting; this stops the NUMBER they're picking
+    # against from moving, by blocking any further re-pull or manual edit
+    # of spread_value for this week once the chosen time passes (see the
+    # guards in run_espn_sync and the manual spread-edit tool above). The
+    # actual freeze happens on the lock-spreads cron's schedule, not the
+    # instant this page loads -- see that function's README.
+    st.subheader("🔒📈 Spread Lock")
+    spread_lock_week = section_week_selector("spread_lock", active_week, "Week to manage the lock for:")
+
+    try:
+        _spread_lock_row = supabase.table("week_spread_locks").select("*").eq("week_number", spread_lock_week).eq("season_id", get_current_season_id()).maybe_single().execute().data
+    except Exception:
+        _spread_lock_row = None
+
+    if _spread_lock_row and _spread_lock_row.get("lock_at"):
+        _spread_lock_at_dt = datetime.fromisoformat(_spread_lock_row["lock_at"].replace("Z", "+00:00"))
+        _spread_lock_at_est = _spread_lock_at_dt.astimezone(ZoneInfo("America/New_York"))
+        _spread_lock_at_str = _spread_lock_at_est.strftime("%a %m/%d %I:%M %p ET").replace(" 0", " ")
+        if _spread_lock_row.get("locked_at"):
+            st.error(f"🔒 Locked as of {_spread_lock_at_str} -- this week's spreads are frozen; re-pulling or editing them is blocked.")
+        else:
+            st.info(f"⏳ Scheduled to lock at {_spread_lock_at_str} (not locked yet). Until then, re-pulling this week still updates the spread.")
+        if st.button("Remove lock", key=f"remove_spread_lock_{spread_lock_week}"):
+            supabase.table("week_spread_locks").delete().eq("week_number", spread_lock_week).eq("season_id", get_current_season_id()).execute()
+            if _spread_lock_row.get("locked_at"):
+                supabase.table("games").update({"spread_locked_at": None}).eq("week_number", spread_lock_week).eq("season_id", get_current_season_id()).execute()
+            st.success("Spread lock removed.")
+            st.rerun()
+    else:
+        st.caption("No spread lock set for this week -- re-pulling or editing a game's spread still updates what everyone sees, same as always.")
+
+    with st.expander("Set / change the spread lock time"):
+        _default_spread_lock_dt = datetime.now(ZoneInfo("America/New_York")) + timedelta(days=1)
+        col_spread_lock_date, col_spread_lock_time = st.columns(2)
+        with col_spread_lock_date:
+            new_spread_lock_date = st.date_input("Lock date", value=_default_spread_lock_dt.date(), key=f"spread_lock_date_{spread_lock_week}")
+        with col_spread_lock_time:
+            new_spread_lock_time = st.time_input("Lock time", value=_default_spread_lock_dt.time().replace(second=0, microsecond=0), key=f"spread_lock_time_{spread_lock_week}")
+        st.caption(
+            "Eastern time. Once this time passes, this week's games keep whatever spread they have at that "
+            "moment -- re-pulling or manually editing the spread is blocked from then on, and any picks "
+            "already submitted for this week are updated to match so everyone grades against the same number."
+        )
+        if st.button("🔒 Set spread lock", key=f"set_spread_lock_{spread_lock_week}", type="primary"):
+            spread_lock_local = datetime.combine(new_spread_lock_date, new_spread_lock_time).replace(tzinfo=ZoneInfo("America/New_York"))
+            spread_lock_utc = spread_lock_local.astimezone(timezone.utc)
+            supabase.table("week_spread_locks").delete().eq("week_number", spread_lock_week).eq("season_id", get_current_season_id()).execute()
+            supabase.table("week_spread_locks").insert({
+                "week_number": spread_lock_week, "lock_at": spread_lock_utc.isoformat(), "set_by": user_id,
+                "season_id": get_current_season_id(),
+            }).execute()
+            _spread_confirm_str = spread_lock_utc.astimezone(ZoneInfo("America/New_York")).strftime("%a %m/%d %I:%M %p ET").replace(" 0", " ")
+            st.success(f"Week {spread_lock_week}'s spreads will lock at {_spread_confirm_str}.")
             st.rerun()
 
     st.subheader("🔑 Pending Late Picks (Pick Lock Exceptions)")
