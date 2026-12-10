@@ -134,6 +134,32 @@ def is_league_admin(supabase, league_id, user_id):
         return False
 
 
+def fetch_all_rows(query_fn, page_size=1000):
+    """Pages through a Supabase query in page_size-row batches via
+    .range() -- PostgREST silently caps a select at 1000 rows regardless
+    of how it's filtered, so anything that could plausibly exceed that
+    (a season's picks, a league's chat messages, ...) needs to page
+    through instead of trusting a single select() to return everything.
+    Mirrors docs/js/leaderboard.js's fetchAllRows, generalized: that one's
+    hardcoded to an .eq("season_id", ...) filter, but the same callers on
+    the Python side also need to page a plain .in_("game_id", ...) filter
+    and a .eq("league_id", ...) filter, so this takes a zero-arg query_fn
+    that returns a FRESH query builder (supabase.table(...).select(...)
+    .eq(...)/.in_(...)/...) each call -- fresh because the same builder
+    object can't have .range() applied to it twice with different
+    bounds. Example: fetch_all_rows(lambda: supabase.table("picks")
+    .select("*").eq("season_id", season_id))."""
+    rows = []
+    offset = 0
+    while True:
+        batch = query_fn().range(offset, offset + page_size - 1).execute().data or []
+        rows.extend(batch)
+        if len(batch) < page_size:
+            break
+        offset += page_size
+    return rows
+
+
 def get_league_players(supabase, league_id, order_by=None):
     """All players on this league's roster (league_members joined to
     players), replacing a bare, unscoped players-table read now that there

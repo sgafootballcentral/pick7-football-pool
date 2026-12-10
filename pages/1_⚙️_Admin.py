@@ -29,6 +29,7 @@ from shared import (
     is_global_super_admin as _shared_is_global_super_admin,
     is_league_admin as _shared_is_league_admin,
     get_league_players as _shared_get_league_players,
+    fetch_all_rows as _shared_fetch_all_rows,
 )
 from openpyxl import Workbook
 from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
@@ -309,15 +310,25 @@ def section_week_selector(key_prefix, master_week, label="Week:"):
     return int(master_week)
 
 
+def confirm_cancel_buttons(confirm_label, cancel_key=None, confirm_disabled=False):
+    """The Yes/Cancel button pair at the bottom of every confirm_* dialog
+    below -- same two-column layout and primary/plain styling throughout;
+    only the confirm button's label (and, where more than one Cancel
+    button can render across a single dialog's steps, an explicit key)
+    differ per call site. Returns (confirm_clicked, cancel_clicked)."""
+    col_yes, col_no = st.columns(2)
+    with col_yes:
+        confirm_clicked = st.button(confirm_label, type="primary", use_container_width=True, disabled=confirm_disabled)
+    with col_no:
+        cancel_clicked = st.button("Cancel", use_container_width=True, key=cancel_key)
+    return confirm_clicked, cancel_clicked
+
+
 @st.dialog("⚠️ Confirm Removal")
 def confirm_removal(info):
     st.write(f"Remove **{info['player']}**'s picks for **Week {info['week']}**? This cannot be undone.")
 
-    col_yes, col_no = st.columns(2)
-    with col_yes:
-        remove_clicked = st.button("Yes, remove", type="primary", use_container_width=True)
-    with col_no:
-        cancel_clicked = st.button("Cancel", use_container_width=True)
+    remove_clicked, cancel_clicked = confirm_cancel_buttons("Yes, remove")
 
     if remove_clicked:
         if not info.get("user_id"):
@@ -342,11 +353,7 @@ def confirm_week_delete(info):
     detail += ". This cannot be undone."
     st.write(detail)
 
-    col_yes, col_no = st.columns(2)
-    with col_yes:
-        confirm_clicked = st.button(f"Yes, delete Week {info['week']}", type="primary", use_container_width=True)
-    with col_no:
-        cancel_clicked = st.button("Cancel", use_container_width=True)
+    confirm_clicked, cancel_clicked = confirm_cancel_buttons(f"Yes, delete Week {info['week']}")
 
     if confirm_clicked:
         try:
@@ -381,11 +388,7 @@ def confirm_merge(info):
             )
         st.write("This cannot be undone.")
 
-        col_yes, col_no = st.columns(2)
-        with col_yes:
-            confirm_clicked = st.button("Yes, merge", type="primary", use_container_width=True)
-        with col_no:
-            cancel_clicked = st.button("Cancel", use_container_width=True)
+        confirm_clicked, cancel_clicked = confirm_cancel_buttons("Yes, merge")
 
         if confirm_clicked:
             try:
@@ -464,14 +467,9 @@ def confirm_delete_player(info):
         detail += ". This cannot be undone."
     st.write(detail)
 
-    col_yes, col_no = st.columns(2)
-    with col_yes:
-        confirm_clicked = st.button(
-            "Yes, remove" if info.get("in_other_leagues") else "Yes, delete",
-            type="primary", use_container_width=True,
-        )
-    with col_no:
-        cancel_clicked = st.button("Cancel", use_container_width=True)
+    confirm_clicked, cancel_clicked = confirm_cancel_buttons(
+        "Yes, remove" if info.get("in_other_leagues") else "Yes, delete"
+    )
 
     if confirm_clicked:
         try:
@@ -500,11 +498,9 @@ def confirm_delete_league(info):
         )
         st.write("Everyone in this league will lose access to it immediately. This cannot be undone.")
 
-        col_yes, col_no = st.columns(2)
-        with col_yes:
-            continue_clicked = st.button("I Understand, Continue", type="primary", use_container_width=True)
-        with col_no:
-            cancel_clicked = st.button("Cancel", use_container_width=True, key="delete_league_explain_cancel")
+        continue_clicked, cancel_clicked = confirm_cancel_buttons(
+            "I Understand, Continue", cancel_key="delete_league_explain_cancel"
+        )
 
         if continue_clicked:
             info["step"] = "code"
@@ -520,14 +516,10 @@ def confirm_delete_league(info):
         typed_code = (st.text_input("Confirmation code:", key="delete_league_code_input") or "").strip().upper()
         st.caption(f"Deleting **{info['league_name']}** -- this is the last step and cannot be undone.")
 
-        col_yes, col_no = st.columns(2)
-        with col_yes:
-            delete_clicked = st.button(
-                "Permanently Delete League", type="primary", use_container_width=True,
-                disabled=(typed_code != info["code"]),
-            )
-        with col_no:
-            cancel_clicked = st.button("Cancel", use_container_width=True, key="delete_league_code_cancel")
+        delete_clicked, cancel_clicked = confirm_cancel_buttons(
+            "Permanently Delete League", cancel_key="delete_league_code_cancel",
+            confirm_disabled=(typed_code != info["code"]),
+        )
 
         if delete_clicked and typed_code == info["code"]:
             try:
@@ -549,11 +541,7 @@ def confirm_manual_picks_save(info):
     st.write(f"You are submitting picks for **{info['player']}** — **Week {info['week']}**.")
     st.dataframe(info["preview_rows"], use_container_width=True, hide_index=True)
 
-    col_yes, col_no = st.columns(2)
-    with col_yes:
-        confirm_clicked = st.button("Yes, save", type="primary", use_container_width=True)
-    with col_no:
-        cancel_clicked = st.button("Cancel", use_container_width=True)
+    confirm_clicked, cancel_clicked = confirm_cancel_buttons("Yes, save")
 
     if confirm_clicked:
         try:
@@ -2175,20 +2163,12 @@ with tab_grading:
                     # Paginated, not a single unscoped select() -- Supabase's
                     # API caps an unfiltered select at 1000 rows, which would
                     # silently truncate a season with enough picks (same bug
-                    # class as the old Leaderboard page query).
+                    # class as the old Leaderboard page query). See
+                    # shared.py's fetch_all_rows.
                     _rpm_game_ids = list(_rpm_games_by_id.keys())
-                    _rpm_picks = []
-                    _rpm_offset = 0
-                    _rpm_page_size = 1000
-                    while True:
-                        _rpm_batch = (
-                            supabase.table("picks").select("*").in_("game_id", _rpm_game_ids)
-                            .range(_rpm_offset, _rpm_offset + _rpm_page_size - 1).execute().data or []
-                        )
-                        _rpm_picks.extend(_rpm_batch)
-                        if len(_rpm_batch) < _rpm_page_size:
-                            break
-                        _rpm_offset += _rpm_page_size
+                    _rpm_picks = _shared_fetch_all_rows(
+                        lambda: supabase.table("picks").select("*").in_("game_id", _rpm_game_ids)
+                    )
 
                     _rpm_updates = []
                     for p in _rpm_picks:

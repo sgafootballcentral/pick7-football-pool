@@ -21,6 +21,7 @@ from shared import (
     remember_session_in_browser, forget_session_in_browser,
     get_user_leagues as _shared_get_user_leagues,
     is_league_admin as _shared_is_league_admin,
+    fetch_all_rows as _shared_fetch_all_rows,
 )
 
 SUPABASE_URL = st.secrets.get("SUPABASE_URL")
@@ -160,23 +161,11 @@ def confirm_clear_chat():
             # PostgREST API silently caps any unfiltered select at 1000 rows,
             # so a single-shot fetch here would leave older messages' images
             # orphaned in storage (never deleted) once the chat passed 1000
-            # messages, with no error to signal it happened.
-            all_msgs = []
-            offset = 0
-            page_size = 1000
-            while True:
-                batch = (
-                    supabase.table("chat_messages")
-                    .select("image_url")
-                    .eq("league_id", CURRENT_LEAGUE_ID)
-                    .range(offset, offset + page_size - 1)
-                    .execute()
-                    .data
-                )
-                all_msgs.extend(batch)
-                if len(batch) < page_size:
-                    break
-                offset += page_size
+            # messages, with no error to signal it happened. See shared.py's
+            # fetch_all_rows.
+            all_msgs = _shared_fetch_all_rows(
+                lambda: supabase.table("chat_messages").select("image_url").eq("league_id", CURRENT_LEAGUE_ID)
+            )
             image_paths = [p for p in (storage_path_from_url(m.get("image_url")) for m in all_msgs) if p]
             if image_paths:
                 try:

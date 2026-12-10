@@ -29,6 +29,7 @@ from shared import (
     get_user_leagues as _shared_get_user_leagues,
     is_league_admin as _shared_is_league_admin,
     get_league_players as _shared_get_league_players,
+    fetch_all_rows as _shared_fetch_all_rows,
 )
 
 SUPABASE_URL = st.secrets.get("SUPABASE_URL")
@@ -97,20 +98,9 @@ def _fetch_paginated(table_name, select_cols, season_id):
     with enough picks would silently truncate past that, the same bug
     class the picks_week_tallies view exists to avoid for win/loss
     tallies. The tiebreaker math below needs raw per-pick data that view
-    doesn't carry (selected_team, margin), so it pages through instead."""
-    rows = []
-    offset = 0
-    page_size = 1000
-    while True:
-        batch = (
-            supabase.table(table_name).select(select_cols).eq("season_id", season_id)
-            .range(offset, offset + page_size - 1).execute().data or []
-        )
-        rows.extend(batch)
-        if len(batch) < page_size:
-            break
-        offset += page_size
-    return rows
+    doesn't carry (selected_team, margin), so it pages through instead
+    (see shared.py's fetch_all_rows)."""
+    return _shared_fetch_all_rows(lambda: supabase.table(table_name).select(select_cols).eq("season_id", season_id))
 
 
 def _tiebreaker_scores(rule, usernames, ctx):
