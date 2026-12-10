@@ -7,6 +7,22 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from streamlit_autorefresh import st_autorefresh
 
+# pages/*.py scripts don't reliably get the repo root on sys.path the way
+# the main app.py entrypoint does (see pages/1_Admin.py for the production
+# issue this works around) -- add it explicitly so the sibling shared.py
+# module is always importable regardless of how/where Streamlit executes
+# this page.
+import os
+import sys
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+from shared import (
+    remember_session_in_browser, forget_session_in_browser,
+    get_user_leagues as _shared_get_user_leagues,
+    is_league_admin as _shared_is_league_admin,
+)
+
 SUPABASE_URL = st.secrets.get("SUPABASE_URL")
 SUPABASE_KEY = st.secrets.get("SUPABASE_KEY")
 
@@ -19,31 +35,8 @@ supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 # Same "remember me" browser storage keys/helpers as app.py -- see there for
 # the full explanation. This page doesn't drive its own login, but a
 # successful refresh here still needs to update the saved tokens app.py's
-# restore logic reads on the next visit.
-REMEMBER_AT_KEY = "pick7_remember_at"
-REMEMBER_RT_KEY = "pick7_remember_rt"
-
-
-def remember_session_in_browser(access_token, refresh_token):
-    components.html(f"""
-        <script>
-        try {{
-            localStorage.setItem({json.dumps(REMEMBER_AT_KEY)}, {json.dumps(access_token)});
-            localStorage.setItem({json.dumps(REMEMBER_RT_KEY)}, {json.dumps(refresh_token)});
-        }} catch (e) {{}}
-        </script>
-    """, height=0)
-
-
-def forget_session_in_browser():
-    components.html(f"""
-        <script>
-        try {{
-            localStorage.removeItem({json.dumps(REMEMBER_AT_KEY)});
-            localStorage.removeItem({json.dumps(REMEMBER_RT_KEY)});
-        }} catch (e) {{}}
-        </script>
-    """, height=0)
+# restore logic reads on the next visit. remember_session_in_browser /
+# forget_session_in_browser now live in shared.py (imported above).
 
 
 if st.session_state.get("access_token"):
@@ -72,36 +65,11 @@ user = st.session_state.user
 username = user.user_metadata.get("username", user.email)
 
 def get_user_leagues(uid):
-    resp = (
-        supabase.table("league_members")
-        .select("league_id, leagues(id, name)")
-        .eq("user_id", uid)
-        .execute()
-    )
-    return [row["leagues"] for row in (resp.data or []) if row.get("leagues")]
+    return _shared_get_user_leagues(supabase, uid)
 
 
 def is_league_admin(league_id, uid):
-    """True if this user is a super-admin, or an admin of this specific
-    league -- mirrors the is_league_admin() SQL function."""
-    try:
-        role_resp = supabase.table("league_users").select("role").eq("id", uid).execute()
-        if role_resp.data and role_resp.data[0].get("role") == "admin":
-            return True
-    except Exception:
-        pass
-    try:
-        member_resp = (
-            supabase.table("league_members")
-            .select("role")
-            .eq("league_id", league_id)
-            .eq("user_id", uid)
-            .eq("role", "admin")
-            .execute()
-        )
-        return bool(member_resp.data)
-    except Exception:
-        return False
+    return _shared_is_league_admin(supabase, league_id, uid)
 
 
 user_leagues = get_user_leagues(user.id)

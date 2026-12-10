@@ -22,6 +22,14 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 from conferences import conference_name_from_espn_id, team_matches_query
+from shared import (
+    remember_session_in_browser, forget_session_in_browser,
+    get_current_season as _shared_get_current_season,
+    get_current_season_id as _shared_get_current_season_id,
+    is_global_super_admin as _shared_is_global_super_admin,
+    is_league_admin as _shared_is_league_admin,
+    get_league_players as _shared_get_league_players,
+)
 from openpyxl import Workbook
 from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
 from openpyxl.utils import get_column_letter
@@ -40,33 +48,11 @@ supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
 
 def get_current_season():
-    """The full seasons row with is_current=true for CURRENT_LEAGUE_ID (id,
-    pick_count_mode, pick_count_exact, sync_leagues, season_weeks,
-    default_lock_offset_minutes, ...), used to tag every new
-    games/week_pick_locks row this page inserts and to drive the
-    season-setup options below. "Current" is per-league now, not global --
-    CURRENT_LEAGUE_ID is set once, right after login/admin resolution below,
-    before anything on this page calls this. Mirrors the PWA's own
-    current_season_id() DB default, just made explicit here too so a season
-    rollover can never leave a row pointing at the wrong year. Deliberately
-    NOT cached: it's one cheap indexed query, and caching it (even briefly)
-    risked tagging a game/lock with the outgoing season if an admin ran
-    "Start New Season" in the PWA and then immediately added a game or set
-    a lock here within the same cache window."""
-    try:
-        resp = (
-            supabase.table("seasons").select("*")
-            .eq("league_id", CURRENT_LEAGUE_ID).eq("is_current", True).limit(1).execute()
-        )
-        rows = resp.data or []
-        return rows[0] if rows else None
-    except Exception:
-        return None
+    return _shared_get_current_season(supabase, CURRENT_LEAGUE_ID)
 
 
 def get_current_season_id():
-    season = get_current_season()
-    return season["id"] if season else None
+    return _shared_get_current_season_id(supabase, CURRENT_LEAGUE_ID)
 
 
 # Tiebreaker chain: leagues.tiebreaker_rules is an ordered list of up to 3
@@ -117,29 +103,11 @@ def render_tiebreaker_picker(key_prefix, current_rules):
 
 
 def is_global_super_admin(uid):
-    """The original, single global admin flag -- a super-admin, admin of
-    every league automatically. Gates the Leagues section (create a league,
-    see every league's roster) separately from ordinary per-league admin."""
-    try:
-        resp = supabase.table("league_users").select("role").eq("id", uid).execute()
-        return bool(resp.data) and resp.data[0].get("role") == "admin"
-    except Exception:
-        return False
+    return _shared_is_global_super_admin(supabase, uid)
 
 
 def is_league_admin(league_id, uid):
-    """Mirrors the is_league_admin() SQL function: a global super-admin, or
-    this specific league's own league_members admin."""
-    if is_global_super_admin(uid):
-        return True
-    try:
-        member_resp = (
-            supabase.table("league_members").select("role")
-            .eq("league_id", league_id).eq("user_id", uid).execute()
-        )
-        return bool(member_resp.data) and member_resp.data[0].get("role") == "admin"
-    except Exception:
-        return False
+    return _shared_is_league_admin(supabase, league_id, uid)
 
 
 def get_admin_leagues(uid):
@@ -168,23 +136,7 @@ def get_admin_leagues(uid):
 
 
 def get_league_players(league_id, order_by=None):
-    """All players on this league's roster (league_members joined to
-    players), replacing a bare, unscoped players-table read now that there
-    can be more than one league. order_by, given as a players column name,
-    sorts the result client-side."""
-    try:
-        resp = (
-            supabase.table("league_members")
-            .select("players(*)")
-            .eq("league_id", league_id).execute()
-        )
-        rows = resp.data or []
-        players_list = [r["players"] for r in rows if r.get("players")]
-        if order_by:
-            players_list.sort(key=lambda pl: (pl.get(order_by) or "").lower())
-        return players_list
-    except Exception:
-        return []
+    return _shared_get_league_players(supabase, league_id, order_by)
 
 
 def required_pick_count(games_list):
@@ -204,30 +156,8 @@ def required_pick_count(games_list):
 # doesn't drive its own login (app.py does), but a successful refresh here
 # needs to update the same saved tokens app.py's restore logic reads on the
 # next visit, or they'd go stale even though the session is still good.
-REMEMBER_AT_KEY = "pick7_remember_at"
-REMEMBER_RT_KEY = "pick7_remember_rt"
-
-
-def remember_session_in_browser(access_token, refresh_token):
-    components.html(f"""
-        <script>
-        try {{
-            localStorage.setItem({json.dumps(REMEMBER_AT_KEY)}, {json.dumps(access_token)});
-            localStorage.setItem({json.dumps(REMEMBER_RT_KEY)}, {json.dumps(refresh_token)});
-        }} catch (e) {{}}
-        </script>
-    """, height=0)
-
-
-def forget_session_in_browser():
-    components.html(f"""
-        <script>
-        try {{
-            localStorage.removeItem({json.dumps(REMEMBER_AT_KEY)});
-            localStorage.removeItem({json.dumps(REMEMBER_RT_KEY)});
-        }} catch (e) {{}}
-        </script>
-    """, height=0)
+# remember_session_in_browser / forget_session_in_browser now live in
+# shared.py (imported above).
 
 st.title("⚙️ League Admin Panel")
 

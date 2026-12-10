@@ -17,6 +17,13 @@ from reportlab.lib import colors
 from reportlab.pdfgen import canvas as pdf_canvas
 from reportlab.pdfbase import pdfmetrics
 from conferences import team_matches_query
+from shared import (
+    REMEMBER_AT_KEY, REMEMBER_RT_KEY,
+    remember_session_in_browser, forget_session_in_browser,
+    get_current_season as _shared_get_current_season,
+    get_user_leagues as _shared_get_user_leagues,
+    is_league_admin as _shared_is_league_admin,
+)
 
 # 1. Connection and Secrets Verification
 SUPABASE_URL = st.secrets.get("SUPABASE_URL")
@@ -30,77 +37,15 @@ supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
 
 def get_current_season(league_id):
-    """The full seasons row with is_current=true for this league (id,
-    pick_count_mode, pick_count_exact, sync_leagues, season_weeks,
-    default_lock_offset_minutes, ...). Every games/picks read below needs
-    the id -- week numbers repeat across seasons (a new season starts back
-    at Week 1), so a read keyed only on week_number would otherwise
-    silently pull in another season's games/picks too, the moment a second
-    season exists. "Current" is now per-league (seasons.league_id), not
-    global, so a league_id is required -- without it this could silently
-    resolve to some OTHER league's current season. Mirrors the same helper
-    in pages/1_Admin.py. Deliberately not cached, for the same reason noted
-    there: a season rollover mid-session should never leave a read pointed
-    at the outgoing season."""
-    try:
-        resp = (
-            supabase.table("seasons").select("*")
-            .eq("league_id", league_id).eq("is_current", True).limit(1).execute()
-        )
-        rows = resp.data or []
-        return rows[0] if rows else None
-    except Exception:
-        return None
-
-
-def get_current_season_id(league_id):
-    season = get_current_season(league_id)
-    return season["id"] if season else None
+    return _shared_get_current_season(supabase, league_id)
 
 
 def get_user_leagues(user_id):
-    """Every league this user belongs to, with their role in each
-    (league_members joined to leagues). Powers the league switcher -- a
-    user who belongs to just one league never sees it at all."""
-    try:
-        resp = (
-            supabase.table("league_members")
-            .select("league_id, role, leagues(id, name, invite_code)")
-            .eq("user_id", user_id).execute()
-        )
-        rows = resp.data or []
-        return [
-            {
-                "id": r["leagues"]["id"],
-                "name": r["leagues"]["name"],
-                "invite_code": r["leagues"]["invite_code"],
-                "role": r["role"],
-            }
-            for r in rows if r.get("leagues")
-        ]
-    except Exception:
-        return []
+    return _shared_get_user_leagues(supabase, user_id)
 
 
 def is_league_admin(league_id, user_id):
-    """Mirrors the is_league_admin() SQL function: a global
-    league_users.role == 'admin' row is a super-admin (admin of every
-    league automatically); otherwise falls back to this specific league's
-    own league_members role."""
-    try:
-        role_resp = supabase.table("league_users").select("role").eq("id", user_id).execute()
-        if role_resp.data and role_resp.data[0].get("role") == "admin":
-            return True
-    except Exception:
-        pass
-    try:
-        member_resp = (
-            supabase.table("league_members").select("role")
-            .eq("league_id", league_id).eq("user_id", user_id).execute()
-        )
-        return bool(member_resp.data) and member_resp.data[0].get("role") == "admin"
-    except Exception:
-        return False
+    return _shared_is_league_admin(supabase, league_id, user_id)
 
 # "Remember me" persistence -- keeps a logged-in session across a full
 # close-and-reopen of the tab/PWA, not just within one still-open browser
@@ -113,31 +58,10 @@ def is_league_admin(league_id, user_id):
 # admin SSO handoff -- localStorage lives in the real page's origin, not
 # the sandboxed iframe components.html() renders into, so the only way to
 # get a value from there back into Python is to round-trip it through the
-# URL like those other two flows already do.
-REMEMBER_AT_KEY = "pick7_remember_at"
-REMEMBER_RT_KEY = "pick7_remember_rt"
-
-
-def remember_session_in_browser(access_token, refresh_token):
-    components.html(f"""
-        <script>
-        try {{
-            localStorage.setItem({json.dumps(REMEMBER_AT_KEY)}, {json.dumps(access_token)});
-            localStorage.setItem({json.dumps(REMEMBER_RT_KEY)}, {json.dumps(refresh_token)});
-        }} catch (e) {{}}
-        </script>
-    """, height=0)
-
-
-def forget_session_in_browser():
-    components.html(f"""
-        <script>
-        try {{
-            localStorage.removeItem({json.dumps(REMEMBER_AT_KEY)});
-            localStorage.removeItem({json.dumps(REMEMBER_RT_KEY)});
-        }} catch (e) {{}}
-        </script>
-    """, height=0)
+# URL like those other two flows already do. remember_session_in_browser /
+# forget_session_in_browser and the REMEMBER_AT_KEY/REMEMBER_RT_KEY keys
+# themselves now live in shared.py (imported above) -- every other page
+# does the same round trip the same way.
 
 
 def nudge_off_whole_number(odds_string: str) -> str:

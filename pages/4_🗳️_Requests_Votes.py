@@ -5,6 +5,18 @@ from supabase import create_client, Client
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
+# pages/*.py scripts don't reliably get the repo root on sys.path the way
+# the main app.py entrypoint does (see pages/1_Admin.py for the production
+# issue this works around) -- add it explicitly so the sibling shared.py
+# module is always importable regardless of how/where Streamlit executes
+# this page.
+import os
+import sys
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+from shared import remember_session_in_browser, forget_session_in_browser
+
 SUPABASE_URL = st.secrets.get("SUPABASE_URL")
 SUPABASE_KEY = st.secrets.get("SUPABASE_KEY")
 
@@ -17,31 +29,8 @@ supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 # Same "remember me" browser storage keys/helpers as app.py -- see there for
 # the full explanation. This page doesn't drive its own login, but a
 # successful refresh here still needs to update the saved tokens app.py's
-# restore logic reads on the next visit.
-REMEMBER_AT_KEY = "pick7_remember_at"
-REMEMBER_RT_KEY = "pick7_remember_rt"
-
-
-def remember_session_in_browser(access_token, refresh_token):
-    components.html(f"""
-        <script>
-        try {{
-            localStorage.setItem({json.dumps(REMEMBER_AT_KEY)}, {json.dumps(access_token)});
-            localStorage.setItem({json.dumps(REMEMBER_RT_KEY)}, {json.dumps(refresh_token)});
-        }} catch (e) {{}}
-        </script>
-    """, height=0)
-
-
-def forget_session_in_browser():
-    components.html(f"""
-        <script>
-        try {{
-            localStorage.removeItem({json.dumps(REMEMBER_AT_KEY)});
-            localStorage.removeItem({json.dumps(REMEMBER_RT_KEY)});
-        }} catch (e) {{}}
-        </script>
-    """, height=0)
+# restore logic reads on the next visit. remember_session_in_browser /
+# forget_session_in_browser now live in shared.py (imported above).
 
 
 if "user" not in st.session_state or not st.session_state.user:

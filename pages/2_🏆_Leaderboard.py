@@ -12,88 +12,48 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
 from openpyxl.utils import get_column_letter
 
+# pages/*.py scripts don't reliably get the repo root on sys.path the way
+# the main app.py entrypoint does (see pages/1_Admin.py for the production
+# issue this works around) -- add it explicitly so the sibling shared.py
+# module is always importable regardless of how/where Streamlit executes
+# this page.
+import os
+import sys
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+from shared import (
+    remember_session_in_browser, forget_session_in_browser,
+    get_current_season as _shared_get_current_season,
+    get_current_season_id as _shared_get_current_season_id,
+    get_user_leagues as _shared_get_user_leagues,
+    is_league_admin as _shared_is_league_admin,
+    get_league_players as _shared_get_league_players,
+)
+
 SUPABASE_URL = st.secrets.get("SUPABASE_URL")
 SUPABASE_KEY = st.secrets.get("SUPABASE_KEY")
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
 
 def get_current_season():
-    """The full seasons row with is_current=true for CURRENT_LEAGUE_ID (id,
-    season_weeks, ...). Mirrors the same helper in pages/1_Admin.py / app.py
-    -- needed everywhere a read is keyed on week_number alone, since week
-    numbers repeat across seasons, and to drive season-setup options like
-    the week range below. "Current" is per-league now, not global --
-    CURRENT_LEAGUE_ID is resolved once, below, before this is ever called."""
-    try:
-        resp = (
-            supabase.table("seasons").select("*")
-            .eq("league_id", CURRENT_LEAGUE_ID).eq("is_current", True).limit(1).execute()
-        )
-        rows = resp.data or []
-        return rows[0] if rows else None
-    except Exception:
-        return None
+    return _shared_get_current_season(supabase, CURRENT_LEAGUE_ID)
 
 
 def get_current_season_id():
-    season = get_current_season()
-    return season["id"] if season else None
+    return _shared_get_current_season_id(supabase, CURRENT_LEAGUE_ID)
 
 
 def get_user_leagues(uid):
-    """Every league this user belongs to, with their role in each."""
-    try:
-        resp = (
-            supabase.table("league_members")
-            .select("league_id, role, leagues(id, name, invite_code)")
-            .eq("user_id", uid).execute()
-        )
-        rows = resp.data or []
-        return [
-            {
-                "id": r["leagues"]["id"], "name": r["leagues"]["name"],
-                "invite_code": r["leagues"]["invite_code"], "role": r["role"],
-            }
-            for r in rows if r.get("leagues")
-        ]
-    except Exception:
-        return []
+    return _shared_get_user_leagues(supabase, uid)
 
 
 def is_league_admin(league_id, uid):
-    """Mirrors the is_league_admin() SQL function: a global super-admin, or
-    this specific league's own league_members admin."""
-    try:
-        role_resp = supabase.table("league_users").select("role").eq("id", uid).execute()
-        if role_resp.data and role_resp.data[0].get("role") == "admin":
-            return True
-    except Exception:
-        pass
-    try:
-        member_resp = (
-            supabase.table("league_members").select("role")
-            .eq("league_id", league_id).eq("user_id", uid).execute()
-        )
-        return bool(member_resp.data) and member_resp.data[0].get("role") == "admin"
-    except Exception:
-        return False
+    return _shared_is_league_admin(supabase, league_id, uid)
 
 
 def get_league_players(league_id, order_by=None):
-    """All players on this league's roster (league_members joined to
-    players)."""
-    try:
-        resp = (
-            supabase.table("league_members").select("players(*)")
-            .eq("league_id", league_id).execute()
-        )
-        rows = resp.data or []
-        players_list = [r["players"] for r in rows if r.get("players")]
-        if order_by:
-            players_list.sort(key=lambda pl: (pl.get(order_by) or "").lower())
-        return players_list
-    except Exception:
-        return []
+    return _shared_get_league_players(supabase, league_id, order_by)
 
 
 # ---------------------------------------------------------------------
@@ -251,31 +211,8 @@ def resolve_tiebreaker_groups(tied_usernames, rules, ctx):
 
 
 # Same "remember me" browser storage keys/helpers as app.py -- see there for
-# the full explanation.
-REMEMBER_AT_KEY = "pick7_remember_at"
-REMEMBER_RT_KEY = "pick7_remember_rt"
-
-
-def remember_session_in_browser(access_token, refresh_token):
-    components.html(f"""
-        <script>
-        try {{
-            localStorage.setItem({json.dumps(REMEMBER_AT_KEY)}, {json.dumps(access_token)});
-            localStorage.setItem({json.dumps(REMEMBER_RT_KEY)}, {json.dumps(refresh_token)});
-        }} catch (e) {{}}
-        </script>
-    """, height=0)
-
-
-def forget_session_in_browser():
-    components.html(f"""
-        <script>
-        try {{
-            localStorage.removeItem({json.dumps(REMEMBER_AT_KEY)});
-            localStorage.removeItem({json.dumps(REMEMBER_RT_KEY)});
-        }} catch (e) {{}}
-        </script>
-    """, height=0)
+# the full explanation. remember_session_in_browser / forget_session_in_browser
+# now live in shared.py (imported above).
 
 
 if st.session_state.get("access_token"):

@@ -6,6 +6,23 @@ from supabase import create_client, Client
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
+# pages/*.py scripts don't reliably get the repo root on sys.path the way
+# the main app.py entrypoint does (see pages/1_Admin.py for the production
+# issue this works around) -- add it explicitly so the sibling shared.py
+# module is always importable regardless of how/where Streamlit executes
+# this page.
+import os
+import sys
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+from shared import (
+    remember_session_in_browser, forget_session_in_browser,
+    get_current_season_id as _shared_get_current_season_id,
+    get_user_leagues as _shared_get_user_leagues,
+    get_league_players as _shared_get_league_players,
+)
+
 SUPABASE_URL = st.secrets.get("SUPABASE_URL")
 SUPABASE_KEY = st.secrets.get("SUPABASE_KEY")
 
@@ -17,83 +34,21 @@ supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
 
 def get_current_season_id():
-    """The id of the seasons row with is_current=true for CURRENT_LEAGUE_ID.
-    Mirrors the same helper in pages/1_Admin.py / app.py -- needed
-    everywhere a read is keyed on week_number alone, since week numbers
-    repeat across seasons. "Current" is per-league now, not global --
-    CURRENT_LEAGUE_ID is resolved once, below, before this is ever called."""
-    try:
-        resp = (
-            supabase.table("seasons").select("id")
-            .eq("league_id", CURRENT_LEAGUE_ID).eq("is_current", True).limit(1).execute()
-        )
-        rows = resp.data or []
-        return rows[0]["id"] if rows else None
-    except Exception:
-        return None
+    return _shared_get_current_season_id(supabase, CURRENT_LEAGUE_ID)
 
 
 def get_user_leagues(uid):
-    """Every league this user belongs to, with their role in each."""
-    try:
-        resp = (
-            supabase.table("league_members")
-            .select("league_id, role, leagues(id, name, invite_code)")
-            .eq("user_id", uid).execute()
-        )
-        rows = resp.data or []
-        return [
-            {
-                "id": r["leagues"]["id"], "name": r["leagues"]["name"],
-                "invite_code": r["leagues"]["invite_code"], "role": r["role"],
-            }
-            for r in rows if r.get("leagues")
-        ]
-    except Exception:
-        return []
+    return _shared_get_user_leagues(supabase, uid)
 
 
 def get_league_players(league_id):
-    """All players on this league's roster (league_members joined to
-    players)."""
-    try:
-        resp = (
-            supabase.table("league_members").select("players(*)")
-            .eq("league_id", league_id).execute()
-        )
-        rows = resp.data or []
-        return [r["players"] for r in rows if r.get("players")]
-    except Exception:
-        return []
+    return _shared_get_league_players(supabase, league_id)
 
 # Same "remember me" browser storage keys/helpers as app.py -- see there for
 # the full explanation. This page doesn't drive its own login, but a
 # successful refresh here still needs to update the saved tokens app.py's
-# restore logic reads on the next visit.
-REMEMBER_AT_KEY = "pick7_remember_at"
-REMEMBER_RT_KEY = "pick7_remember_rt"
-
-
-def remember_session_in_browser(access_token, refresh_token):
-    components.html(f"""
-        <script>
-        try {{
-            localStorage.setItem({json.dumps(REMEMBER_AT_KEY)}, {json.dumps(access_token)});
-            localStorage.setItem({json.dumps(REMEMBER_RT_KEY)}, {json.dumps(refresh_token)});
-        }} catch (e) {{}}
-        </script>
-    """, height=0)
-
-
-def forget_session_in_browser():
-    components.html(f"""
-        <script>
-        try {{
-            localStorage.removeItem({json.dumps(REMEMBER_AT_KEY)});
-            localStorage.removeItem({json.dumps(REMEMBER_RT_KEY)});
-        }} catch (e) {{}}
-        </script>
-    """, height=0)
+# restore logic reads on the next visit. remember_session_in_browser /
+# forget_session_in_browser now live in shared.py (imported above).
 
 
 if "user" not in st.session_state or not st.session_state.user:

@@ -1,0 +1,154 @@
+# Small helpers duplicated -- with small, accumulated drift -- across app.py
+# and every page under pages/. Each page keeps its own `supabase` client
+# and already has its own CURRENT_LEAGUE_ID/user id in scope by the time it
+# needs one of these, so every function here takes whatever it needs as an
+# explicit argument instead of assuming a global or importing/creating a
+# second supabase client of its own. Most pages wrap these in a tiny local
+# function that already knows its own supabase/CURRENT_LEAGUE_ID, so none
+# of their existing call sites had to change when this module was split out.
+
+import json
+import streamlit.components.v1 as components
+
+# Query-param / localStorage keys used to restore a session across a
+# browser refresh (see remember_session_in_browser / forget_session_in_browser
+# below, and app.py's own read of these on load).
+REMEMBER_AT_KEY = "pick7_remember_at"
+REMEMBER_RT_KEY = "pick7_remember_rt"
+
+
+def remember_session_in_browser(access_token, refresh_token):
+    """Stashes the current Supabase session in the browser's localStorage so
+    a refresh (or a bookmark/revisit) can restore it without forcing a
+    re-login. Fire-and-forget -- the injected script swallows its own
+    errors since a failure here should never break the page."""
+    components.html(f"""
+        <script>
+        try {{
+            localStorage.setItem({json.dumps(REMEMBER_AT_KEY)}, {json.dumps(access_token)});
+            localStorage.setItem({json.dumps(REMEMBER_RT_KEY)}, {json.dumps(refresh_token)});
+        }} catch (e) {{}}
+        </script>
+    """, height=0)
+
+
+def forget_session_in_browser():
+    """The sign-out counterpart to remember_session_in_browser -- clears
+    whatever was stashed so a refresh after logout doesn't silently log the
+    user back in."""
+    components.html(f"""
+        <script>
+        try {{
+            localStorage.removeItem({json.dumps(REMEMBER_AT_KEY)});
+            localStorage.removeItem({json.dumps(REMEMBER_RT_KEY)});
+        }} catch (e) {{}}
+        </script>
+    """, height=0)
+
+
+def get_current_season(supabase, league_id):
+    """The full seasons row with is_current=true for this league (id,
+    pick_count_mode, pick_count_exact, sync_leagues, season_weeks,
+    default_lock_offset_minutes, ...). Every games/picks read needs the id
+    -- week numbers repeat across seasons (a new season starts back at Week
+    1), so a read keyed only on week_number would otherwise silently pull
+    in another season's games/picks too, the moment a second season exists.
+    "Current" is per-league (seasons.league_id), not global, so a league_id
+    is required -- without it this could silently resolve to some OTHER
+    league's current season. Deliberately not cached: a season rollover
+    mid-session should never leave a read pointed at the outgoing season."""
+    try:
+        resp = (
+            supabase.table("seasons").select("*")
+            .eq("league_id", league_id).eq("is_current", True).limit(1).execute()
+        )
+        rows = resp.data or []
+        return rows[0] if rows else None
+    except Exception:
+        return None
+
+
+def get_current_season_id(supabase, league_id):
+    """Just the id of the current season for this league -- the same
+    answer as get_current_season(supabase, league_id)["id"], but without
+    pulling every other column when only the id is needed (which is most
+    call sites)."""
+    try:
+        resp = (
+            supabase.table("seasons").select("id")
+            .eq("league_id", league_id).eq("is_current", True).limit(1).execute()
+        )
+        rows = resp.data or []
+        return rows[0]["id"] if rows else None
+    except Exception:
+        return None
+
+
+def get_user_leagues(supabase, user_id):
+    """Every league this user belongs to, with their role in each
+    (league_members joined to leagues). Powers the league switcher -- a
+    user who belongs to just one league never sees it at all."""
+    try:
+        resp = (
+            supabase.table("league_members")
+            .select("league_id, role, leagues(id, name, invite_code)")
+            .eq("user_id", user_id).execute()
+        )
+        rows = resp.data or []
+        return [
+            {
+                "id": r["leagues"]["id"],
+                "name": r["leagues"]["name"],
+                "invite_code": r["leagues"]["invite_code"],
+                "role": r["role"],
+            }
+            for r in rows if r.get("leagues")
+        ]
+    except Exception:
+        return []
+
+
+def is_global_super_admin(supabase, user_id):
+    """The original, single global admin flag -- a super-admin is admin of
+    every league automatically. Gates account-wide tools (create a league,
+    see every league's roster) separately from ordinary per-league admin."""
+    try:
+        resp = supabase.table("league_users").select("role").eq("id", user_id).execute()
+        return bool(resp.data) and resp.data[0].get("role") == "admin"
+    except Exception:
+        return False
+
+
+def is_league_admin(supabase, league_id, user_id):
+    """Mirrors the is_league_admin() SQL function: a global super-admin, or
+    this specific league's own league_members admin."""
+    if is_global_super_admin(supabase, user_id):
+        return True
+    try:
+        member_resp = (
+            supabase.table("league_members").select("role")
+            .eq("league_id", league_id).eq("user_id", user_id).execute()
+        )
+        return bool(member_resp.data) and member_resp.data[0].get("role") == "admin"
+    except Exception:
+        return False
+
+
+def get_league_players(supabase, league_id, order_by=None):
+    """All players on this league's roster (league_members joined to
+    players), replacing a bare, unscoped players-table read now that there
+    can be more than one league. order_by, given as a players column name,
+    sorts the result client-side."""
+    try:
+        resp = (
+            supabase.table("league_members")
+            .select("players(*)")
+            .eq("league_id", league_id).execute()
+        )
+        rows = resp.data or []
+        players_list = [r["players"] for r in rows if r.get("players")]
+        if order_by:
+            players_list.sort(key=lambda pl: (pl.get(order_by) or "").lower())
+        return players_list
+    except Exception:
+        return []
