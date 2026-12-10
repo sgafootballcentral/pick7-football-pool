@@ -2,6 +2,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 import json
 import pandas as pd
+import functools
 from supabase import create_client, Client
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -33,6 +34,12 @@ if not SUPABASE_URL or not SUPABASE_KEY:
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
 
+# lru_cache here is safe specifically because Streamlit redefines this
+# function (a fresh, empty cache) on every single script rerun -- it's
+# memoizing repeat calls WITHIN one run, never caching the actual season
+# data across reruns. See get_current_season_id's own docstring in
+# shared.py for why that would be unsafe.
+@functools.lru_cache(maxsize=None)
 def get_current_season_id():
     return _shared_get_current_season_id(supabase, CURRENT_LEAGUE_ID)
 

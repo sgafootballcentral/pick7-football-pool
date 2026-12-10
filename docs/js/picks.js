@@ -314,6 +314,7 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
   };
 
   let autoTimer = null;
+  let searchDebounceTimer = null; // see the #team-search "input" listener below
 
   function draw() {
     if (s.loading) {
@@ -584,14 +585,22 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
       collapseSearch();
     });
     el.querySelector("#team-search").addEventListener("input", (e) => {
+      // draw() rebuilds this whole tab's innerHTML from scratch (every game
+      // card, not just the filtered list), so redrawing on every keystroke
+      // got noticeably janky on a full slate -- debounce it instead: update
+      // the filter state immediately (so a fast typist's last keystroke always
+      // wins) but only actually redraw once they pause for 150ms.
       const cursorPos = e.target.selectionStart;
       s.searchQuery = e.target.value;
-      draw();
-      const input = el.querySelector("#team-search");
-      if (input) {
-        input.focus();
-        input.setSelectionRange(cursorPos, cursorPos);
-      }
+      clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = setTimeout(() => {
+        draw();
+        const input = el.querySelector("#team-search");
+        if (input) {
+          input.focus();
+          input.setSelectionRange(cursorPos, cursorPos);
+        }
+      }, 150);
     });
     el.querySelector("#team-search").addEventListener("keydown", (e) => {
       if (e.key === "Escape") collapseSearch();

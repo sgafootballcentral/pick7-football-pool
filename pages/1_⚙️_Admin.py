@@ -6,6 +6,7 @@ import time as time_module
 import io
 import json
 import uuid
+import functools
 from urllib.parse import quote as url_quote
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -48,10 +49,22 @@ if not SUPABASE_URL or not SUPABASE_KEY:
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
 
+# lru_cache here is safe specifically because Streamlit redefines this
+# function (a fresh, empty cache) on every single script rerun -- it's
+# memoizing repeat calls WITHIN one run (this page calls get_current_season
+# or get_current_season_id a few dozen times per run with CURRENT_LEAGUE_ID
+# never changing mid-run), never caching the actual season data across
+# reruns the way st.cache_data would. See get_current_season's own
+# docstring in shared.py for why that would be unsafe here -- a season
+# rollover needs every call AFTER it (i.e. every call in the NEXT rerun) to
+# see the new season, which this still guarantees since the cache doesn't
+# survive past this run.
+@functools.lru_cache(maxsize=None)
 def get_current_season():
     return _shared_get_current_season(supabase, CURRENT_LEAGUE_ID)
 
 
+@functools.lru_cache(maxsize=None)
 def get_current_season_id():
     return _shared_get_current_season_id(supabase, CURRENT_LEAGUE_ID)
 
@@ -3197,14 +3210,32 @@ with tab_requests:
         return {r["id"]: r.get("username", "Unknown") for r in rows}
 
 
-    def _tally_votes(poll_id):
-        """option_id -> vote count for a poll, from a single query."""
-        rows = supabase.table("poll_votes").select("option_id").eq("poll_id", poll_id).execute().data or []
-        counts = {}
-        for r in rows:
-            oid = r["option_id"]
-            counts[oid] = counts.get(oid, 0) + 1
-        return counts
+    def _batch_poll_data(polls):
+        """For a list of poll rows, fetches every poll_option and tallies
+        every poll_vote in just two queries total (one .in_("poll_id", ...)
+        each), instead of the two-per-poll queries this used to run in both
+        loops below -- ~2 queries for every single poll shown on this tab,
+        however many there were. Returns (options_by_poll_id,
+        tally_by_poll_id), each keyed by poll id; a poll with no options or
+        no votes simply isn't a key, so callers use .get(poll["id"], ...)."""
+        poll_ids = [p["id"] for p in polls]
+        if not poll_ids:
+            return {}, {}
+        all_options = (
+            supabase.table("poll_options").select("*").in_("poll_id", poll_ids)
+            .order("sort_order").execute().data or []
+        )
+        options_by_poll = {}
+        for opt in all_options:
+            options_by_poll.setdefault(opt["poll_id"], []).append(opt)
+
+        all_votes = supabase.table("poll_votes").select("option_id, poll_id").in_("poll_id", poll_ids).execute().data or []
+        tally_by_poll = {}
+        for v in all_votes:
+            poll_tally = tally_by_poll.setdefault(v["poll_id"], {})
+            oid = v["option_id"]
+            poll_tally[oid] = poll_tally.get(oid, 0) + 1
+        return options_by_poll, tally_by_poll
 
 
     def _duration_to_closes_at(duration_label):
@@ -3381,12 +3412,10 @@ with tab_requests:
     if not open_polls:
         st.caption("No votes are currently open.")
     else:
+        _open_options_by_poll, _open_tally_by_poll = _batch_poll_data(open_polls)
         for poll in open_polls:
-            options = (
-                supabase.table("poll_options").select("*").eq("poll_id", poll["id"])
-                .order("sort_order").execute().data or []
-            )
-            tally = _tally_votes(poll["id"])
+            options = _open_options_by_poll.get(poll["id"], [])
+            tally = _open_tally_by_poll.get(poll["id"], {})
             total_votes = sum(tally.values())
 
             with st.container(border=True):
@@ -3437,12 +3466,10 @@ with tab_requests:
     if not closed_polls:
         st.caption("No votes have closed yet.")
     else:
+        _closed_options_by_poll, _closed_tally_by_poll = _batch_poll_data(closed_polls)
         for poll in closed_polls:
-            options = (
-                supabase.table("poll_options").select("*").eq("poll_id", poll["id"])
-                .order("sort_order").execute().data or []
-            )
-            tally = _tally_votes(poll["id"])
+            options = _closed_options_by_poll.get(poll["id"], [])
+            tally = _closed_tally_by_poll.get(poll["id"], {})
             winning_label = "No votes were cast"
             for opt in options:
                 if opt["id"] == poll.get("result_option_id"):
