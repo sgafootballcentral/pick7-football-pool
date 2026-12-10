@@ -2352,16 +2352,16 @@ function openDeleteLeaguePanel() {
       let gamesCount = 0;
       let picksCount = 0;
       if (seasonIds.length) {
-        gamesCount = ((await supabase.from("games").select("id").in("season_id", seasonIds)).data || []).length;
-        picksCount = ((await supabase.from("picks").select("id").in("season_id", seasonIds)).data || []).length;
+        gamesCount = (await supabase.from("games").select("id", { count: "exact", head: true }).in("season_id", seasonIds)).count || 0;
+        picksCount = (await supabase.from("picks").select("id", { count: "exact", head: true }).in("season_id", seasonIds)).count || 0;
       }
-      const chatRows = (await supabase.from("chat_messages").select("id").eq("league_id", league.id)).data || [];
+      const chatCount = (await supabase.from("chat_messages").select("id", { count: "exact", head: true }).eq("league_id", league.id)).count || 0;
       counts = {
         members: memberRows.length,
         seasons: seasonIds.length,
         games: gamesCount,
         picks: picksCount,
-        chat: chatRows.length,
+        chat: chatCount,
       };
     } catch (err) {
       counts = { members: "?", seasons: "?", games: "?", picks: "?", chat: "?" };

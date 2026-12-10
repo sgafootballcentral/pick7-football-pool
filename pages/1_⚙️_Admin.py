@@ -116,29 +116,6 @@ def render_tiebreaker_picker(key_prefix, current_rules):
     return chosen
 
 
-def get_user_leagues(uid):
-    """Every league this user belongs to, with their role in each
-    (league_members joined to leagues)."""
-    try:
-        resp = (
-            supabase.table("league_members")
-            .select("league_id, role, leagues(id, name, invite_code)")
-            .eq("user_id", uid).execute()
-        )
-        rows = resp.data or []
-        return [
-            {
-                "id": r["leagues"]["id"],
-                "name": r["leagues"]["name"],
-                "invite_code": r["leagues"]["invite_code"],
-                "role": r["role"],
-            }
-            for r in rows if r.get("leagues")
-        ]
-    except Exception:
-        return []
-
-
 def is_global_super_admin(uid):
     """The original, single global admin flag -- a super-admin, admin of
     every league automatically. Gates the Leagues section (create a league,
@@ -3740,9 +3717,9 @@ with tab_leagues:
                     _del_games_count = 0
                     _del_picks_count = 0
                     if _del_season_ids:
-                        _del_games_count = len(supabase.table("games").select("id").in_("season_id", _del_season_ids).execute().data or [])
-                        _del_picks_count = len(supabase.table("picks").select("id").in_("season_id", _del_season_ids).execute().data or [])
-                    _del_chat_count = len(supabase.table("chat_messages").select("id").eq("league_id", lg["id"]).execute().data or [])
+                        _del_games_count = supabase.table("games").select("id", count="exact", head=True).in_("season_id", _del_season_ids).execute().count or 0
+                        _del_picks_count = supabase.table("picks").select("id", count="exact", head=True).in_("season_id", _del_season_ids).execute().count or 0
+                    _del_chat_count = supabase.table("chat_messages").select("id", count="exact", head=True).eq("league_id", lg["id"]).execute().count or 0
                     st.session_state.pending_league_delete = {
                         "league_id": lg["id"],
                         "league_name": lg["name"],
