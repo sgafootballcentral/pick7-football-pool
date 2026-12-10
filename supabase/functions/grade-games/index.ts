@@ -247,11 +247,38 @@ Deno.serve(async (req) => {
       gamesToGrade.push(g);
     }
 
-    // Grade every finished game (and all of its picks) in parallel rather
-    // than one game/pick at a time -- the cron job that invokes this caps
-    // its own wait at 5s, so a busy hour with several games finishing at
-    // once needs to fan out, not queue sequentially.
-    const gradeResults = await Promise.all(gamesToGrade.map(async (g) => {
+    // Grade every finished game, and all of its picks, as two batched
+    // upsert calls instead of one games-update + N-concurrent-picks-update
+    // per game. A busy week can have 500+ picks across 15-20 games; firing
+    // that many individual requests meant one pick's update could silently
+    // fail (logged as a warning) while every other pick on the same game
+    // succeeded, leaving a game's results inconsistent until someone
+    // noticed the warning. Collecting every change into two lists and
+    // sending each as a single upsert() mirrors Admin.py's manual grading
+    // button exactly (see its "Batched instead of one request per
+    // game/pick" comment) -- same math, same self-heal, same reschedule
+    // handling, just gathered up front instead of fired game-by-game.
+    const gameIdsToGrade = gamesToGrade.map((g) => g.game_id);
+    const picksByGameId: Record<string, any[]> = {};
+    if (gameIdsToGrade.length > 0) {
+      const { data: allPicksToGrade, error: picksErr } = await supabase
+        .from("picks")
+        .select("*")
+        .in("game_id", gameIdsToGrade);
+      if (picksErr) {
+        warnings.push(`picks fetch failed for this week's games: ${picksErr.message}`);
+      } else {
+        for (const p of allPicksToGrade || []) {
+          (picksByGameId[p.game_id] ||= []).push(p);
+        }
+      }
+    }
+
+    const gamesToUpsert: any[] = [];
+    const picksToUpsert: any[] = [];
+    const gameLabels: string[] = [];
+
+    for (const g of gamesToGrade) {
       const live = espnScores[g.game_id];
       const { home_score, away_score } = live;
       const spreadNum = parseTrailingSpreadNumber(g.spread_value);
@@ -285,83 +312,80 @@ Deno.serve(async (req) => {
       const margin = favScore + spreadNum - undScore;
       const winningTeam = margin > 0 ? g.favorite_team : g.underdog_team;
 
-      const updatePayload: Record<string, any> = {
+      // Spread the full existing row in, not just the changed fields --
+      // Postgres validates NOT NULL on every column of the attempted
+      // INSERT side of an upsert even when ON CONFLICT ends up doing an
+      // UPDATE instead, so a partial payload here (e.g. missing league_id)
+      // would fail the whole batch. Mirrors Admin.py's games_to_upsert.
+      gamesToUpsert.push({
+        ...g,
         status: "final",
         winning_team: winningTeam,
         home_score,
         away_score,
-      };
-      if (correctedKickoffs[g.game_id]) {
-        updatePayload.kickoff_time = correctedKickoffs[g.game_id];
-      }
-      // Self-heal: if this fresh name-match disagrees with what's stored,
-      // correct it in the same update so every later read of this game
-      // (the picks page before a live fetch loads, a PDF/export, next
-      // season's historical view) matches reality without anyone having to
-      // notice and fix it by hand.
-      if (favIsHome !== Boolean(g.favorite_team_home)) {
-        updatePayload.favorite_team_home = favIsHome;
-        updatePayload.underdog_team_home = !favIsHome;
-      }
-
-      const { error: updateErr } = await supabase.from("games").update(updatePayload).eq("id", g.id);
-      if (updateErr) {
-        return { graded: false, warning: `games update failed for ${g.game_id}: ${updateErr.message}` };
-      }
+        // Self-heal: if this fresh name-match disagrees with what's
+        // stored, correct it in the same upsert so every later read of
+        // this game (the picks page before a live fetch loads, a
+        // PDF/export, next season's historical view) matches reality
+        // without anyone having to notice and fix it by hand.
+        ...(favIsHome !== Boolean(g.favorite_team_home)
+          ? { favorite_team_home: favIsHome, underdog_team_home: !favIsHome }
+          : {}),
+        ...(correctedKickoffs[g.game_id] ? { kickoff_time: correctedKickoffs[g.game_id] } : {}),
+      });
 
       // Grade each pick against the spread IT actually saw, not necessarily
       // today's spread_value -- protects anyone who picked before a re-sync.
-      const { data: picksForGame, error: picksErr } = await supabase
-        .from("picks")
-        .select("*")
-        .eq("game_id", g.game_id);
-
-      const pickWarnings: string[] = [];
-      if (picksErr) {
-        pickWarnings.push(`picks fetch failed for ${g.game_id}: ${picksErr.message}`);
-      } else {
-        await Promise.all((picksForGame || []).map(async (p) => {
-          const lockedSpreadNum = p.spread_at_pick
-            ? parseTrailingSpreadNumber(p.spread_at_pick)
-            : spreadNum;
-          const pickMargin = favScore + lockedSpreadNum - undScore;
-          const pickWinningTeam = pickMargin > 0 ? g.favorite_team : g.underdog_team;
-          const pickResult = p.selected_team === pickWinningTeam ? "win" : "loss";
-          // picks.margin is signed from THIS PLAYER'S own perspective
-          // (positive = their pick beat the spread by that many points,
-          // negative = it missed by that many), not pickMargin itself,
-          // which is always relative to the favorite. Powers the
-          // cumulative-spread-margin season tiebreaker (see
-          // leagues.tiebreaker_rules). Mirrors Admin.py's manual grading
-          // button exactly, so a week graded by either path ends up with
-          // the same margin on every pick.
-          const pickedFavorite = p.selected_team === g.favorite_team;
-          const playerMargin = pickedFavorite ? pickMargin : -pickMargin;
-          const { error: pickUpdateErr } = await supabase
-            .from("picks")
-            .update({ result: pickResult, margin: playerMargin })
-            .eq("id", p.id);
-          if (pickUpdateErr) {
-            pickWarnings.push(`pick update failed for pick ${p.id}: ${pickUpdateErr.message}`);
-          }
-        }));
+      for (const p of picksByGameId[g.game_id] || []) {
+        const lockedSpreadNum = p.spread_at_pick
+          ? parseTrailingSpreadNumber(p.spread_at_pick)
+          : spreadNum;
+        const pickMargin = favScore + lockedSpreadNum - undScore;
+        const pickWinningTeam = pickMargin > 0 ? g.favorite_team : g.underdog_team;
+        const pickResult = p.selected_team === pickWinningTeam ? "win" : "loss";
+        // picks.margin is signed from THIS PLAYER'S own perspective
+        // (positive = their pick beat the spread by that many points,
+        // negative = it missed by that many), not pickMargin itself,
+        // which is always relative to the favorite. Powers the
+        // cumulative-spread-margin season tiebreaker (see
+        // leagues.tiebreaker_rules). Mirrors Admin.py's manual grading
+        // button exactly, so a week graded by either path ends up with
+        // the same margin on every pick.
+        const pickedFavorite = p.selected_team === g.favorite_team;
+        const playerMargin = pickedFavorite ? pickMargin : -pickMargin;
+        // Full row (picksByGameId came from a select("*") a few lines
+        // up), not just the changed fields -- same NOT-NULL-on-every-
+        // INSERT-column reason gamesToUpsert above spreads the full row.
+        picksToUpsert.push({ ...p, result: pickResult, margin: playerMargin });
       }
 
-      return {
-        graded: true,
-        gameLabel: `${g.favorite_team} vs ${g.underdog_team} (Week ${g.week_number})`,
-        warnings: pickWarnings,
-      };
-    }));
+      gameLabels.push(`${g.favorite_team} vs ${g.underdog_team} (Week ${g.week_number})`);
+    }
 
+    // Two requests total for the whole week's worth of newly-final games,
+    // no matter how many games or picks are in it -- same batching win
+    // Admin.py's grading button already gets. Either call failing is
+    // reported as a warning rather than crashing the run, so a bad row in
+    // one batch doesn't also take down work that already succeeded this
+    // run (ungraded games/picks just stay pending and get picked up again
+    // next time this runs).
     let gradedCount = 0;
     const gradedGames: string[] = [];
-    for (const r of gradeResults) {
-      if (r.warning) warnings.push(r.warning);
-      if (r.warnings) warnings.push(...r.warnings);
-      if (r.graded) {
-        gradedCount++;
-        gradedGames.push(r.gameLabel!);
+    if (gamesToUpsert.length > 0) {
+      const { error: gamesUpsertErr } = await supabase.from("games").upsert(gamesToUpsert);
+      if (gamesUpsertErr) {
+        warnings.push(
+          `games upsert failed, none of this run's ${gamesToUpsert.length} finished game(s) were saved: ${gamesUpsertErr.message}`,
+        );
+      } else {
+        gradedCount = gameLabels.length;
+        gradedGames.push(...gameLabels);
+      }
+    }
+    if (picksToUpsert.length > 0) {
+      const { error: picksUpsertErr } = await supabase.from("picks").upsert(picksToUpsert);
+      if (picksUpsertErr) {
+        warnings.push(`picks upsert failed: ${picksUpsertErr.message}`);
       }
     }
 
