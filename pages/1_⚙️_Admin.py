@@ -1491,7 +1491,7 @@ with tab_picks:
                 "Which game:", options=_tb_games,
                 index=_tb_default_index,
                 format_func=lambda g: f"Week {g['week_number']}: {g['display_text']}",
-                key="tiebreaker_game_select",
+                key=f"tiebreaker_game_select_{_tb_season_id}",
             )
             _tb_default_deadline_dt = datetime.now(ZoneInfo("America/New_York")) + timedelta(days=1)
             if _tb_season_row.get("tiebreaker_guess_deadline"):
@@ -1500,11 +1500,11 @@ with tab_picks:
                 ).astimezone(ZoneInfo("America/New_York"))
             col_tb_date, col_tb_time = st.columns(2)
             with col_tb_date:
-                _tb_deadline_date = st.date_input("Deadline date", value=_tb_default_deadline_dt.date(), key="tiebreaker_deadline_date")
+                _tb_deadline_date = st.date_input("Deadline date", value=_tb_default_deadline_dt.date(), key=f"tiebreaker_deadline_date_{_tb_season_id}")
             with col_tb_time:
                 _tb_deadline_time = st.time_input(
                     "Deadline time", value=_tb_default_deadline_dt.time().replace(second=0, microsecond=0),
-                    key="tiebreaker_deadline_time",
+                    key=f"tiebreaker_deadline_time_{_tb_season_id}",
                 )
             st.caption("Eastern time. Players can submit or change their guess any time before this.")
             if st.button("🎯 Set Tiebreaker Game", key="set_tiebreaker_game", type="primary"):
@@ -3580,7 +3580,7 @@ with tab_leagues:
     if not _edit_season:
         st.error("No current season for this league.")
     else:
-        _edit_name = st.text_input("League name:", value=CURRENT_LEAGUE["name"], key="edit_league_name")
+        _edit_name = st.text_input("League name:", value=CURRENT_LEAGUE["name"], key=f"edit_league_name_{CURRENT_LEAGUE_ID}")
         _edit_league_row = supabase.table("leagues").select("tiebreaker_rules").eq("id", CURRENT_LEAGUE_ID).maybe_single().execute().data or {}
         _edit_tiebreaker_current = _edit_league_row.get("tiebreaker_rules") or []
 
@@ -3590,23 +3590,23 @@ with tab_leagues:
         _edit_mode_label = st.radio(
             "Picks per week:", options=["Exactly N games", "Every game"],
             index=0 if _edit_season.get("pick_count_mode", "exact") == "exact" else 1,
-            key="edit_league_pick_mode", horizontal=True,
+            key=f"edit_league_pick_mode_{CURRENT_LEAGUE_ID}", horizontal=True,
         )
         _edit_pick_mode = "exact" if _edit_mode_label == "Exactly N games" else "all"
         _edit_pick_exact = st.number_input(
             'Games per week (if "Exactly N games"):', min_value=1,
-            value=int(_edit_season.get("pick_count_exact") or 7), key="edit_league_pick_exact",
+            value=int(_edit_season.get("pick_count_exact") or 7), key=f"edit_league_pick_exact_{CURRENT_LEAGUE_ID}",
         )
 
         _edit_sync_current = _edit_season.get("sync_leagues") or ["NFL", "CFB"]
-        _edit_sync_nfl = st.checkbox("🏈 NFL", value="NFL" in _edit_sync_current, key="edit_league_sync_nfl")
-        _edit_sync_cfb = st.checkbox("🎓 College Football", value="CFB" in _edit_sync_current, key="edit_league_sync_cfb")
+        _edit_sync_nfl = st.checkbox("🏈 NFL", value="NFL" in _edit_sync_current, key=f"edit_league_sync_nfl_{CURRENT_LEAGUE_ID}")
+        _edit_sync_cfb = st.checkbox("🎓 College Football", value="CFB" in _edit_sync_current, key=f"edit_league_sync_cfb_{CURRENT_LEAGUE_ID}")
 
         _edit_lock_offset_val = _edit_season.get("default_lock_offset_minutes")
         _edit_lock_offset_str = st.text_input(
             "Default pick-lock (minutes before kickoff, optional):",
             value="" if _edit_lock_offset_val is None else str(_edit_lock_offset_val),
-            key="edit_league_lock_offset",
+            key=f"edit_league_lock_offset_{CURRENT_LEAGUE_ID}",
         )
 
         st.markdown("**Season Length**")
@@ -3614,13 +3614,13 @@ with tab_leagues:
             st.caption("Changing this can add or remove weeks that may already have games or picks scheduled.")
             _edit_season_weeks = st.number_input(
                 "Number of weeks this season runs:", min_value=1,
-                value=int(_edit_season.get("season_weeks") or 16), key="edit_league_season_weeks",
+                value=int(_edit_season.get("season_weeks") or 16), key=f"edit_league_season_weeks_{CURRENT_LEAGUE_ID}",
             )
         else:
             st.caption("🔒 Only the account's super admin can change this, since it can add or remove weeks that may already have games or picks scheduled.")
             st.number_input(
                 "Number of weeks this season runs:", min_value=1,
-                value=int(_edit_season.get("season_weeks") or 16), key="edit_league_season_weeks_locked", disabled=True,
+                value=int(_edit_season.get("season_weeks") or 16), key=f"edit_league_season_weeks_locked_{CURRENT_LEAGUE_ID}", disabled=True,
             )
             _edit_season_weeks = None
 
@@ -3629,7 +3629,7 @@ with tab_leagues:
             "Resolves ties in the final season standings once the last week is fully graded — "
             "no need to close the league out first."
         )
-        _edit_tiebreaker_rules = render_tiebreaker_picker("edit_league", _edit_tiebreaker_current)
+        _edit_tiebreaker_rules = render_tiebreaker_picker(f"edit_league_{CURRENT_LEAGUE_ID}", _edit_tiebreaker_current)
 
         if st.button("Save Changes", key="save_league_settings_btn"):
             _lock_offset_str_stripped = _edit_lock_offset_str.strip()
