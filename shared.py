@@ -164,15 +164,34 @@ def get_league_players(supabase, league_id, order_by=None):
     """All players on this league's roster (league_members joined to
     players), replacing a bare, unscoped players-table read now that there
     can be more than one league. order_by, given as a players column name,
-    sorts the result client-side."""
+    sorts the result client-side.
+
+    paid/payment_method/payment_method_other live on league_members, not on
+    players -- a player's payment status is specific to one league's buy-in,
+    not a fact about them globally. (Before this, those three columns were
+    still on players and shared by a player across every league they
+    belonged to, so marking someone paid in one league silently marked them
+    paid everywhere else too -- reported 2026-12-10.) Merged into each
+    returned dict here so every existing call site -- which already expects
+    a flat dict with "paid" on it -- keeps working unchanged."""
     try:
         resp = (
             supabase.table("league_members")
-            .select("players(*)")
+            .select("paid, payment_method, payment_method_other, players(*)")
             .eq("league_id", league_id).execute()
         )
         rows = resp.data or []
-        players_list = [r["players"] for r in rows if r.get("players")]
+        players_list = []
+        for r in rows:
+            pl = r.get("players")
+            if not pl:
+                continue
+            players_list.append({
+                **pl,
+                "paid": r.get("paid"),
+                "payment_method": r.get("payment_method"),
+                "payment_method_other": r.get("payment_method_other"),
+            })
         if order_by:
             players_list.sort(key=lambda pl: (pl.get(order_by) or "").lower())
         return players_list

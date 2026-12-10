@@ -417,11 +417,13 @@ def confirm_merge(info):
                     moved += 1
 
                 if info.get("carry_payment"):
-                    supabase.table("players").update({
+                    # Scoped to this league -- paid/payment_method live on
+                    # league_members now, not on the global players row.
+                    supabase.table("league_members").update({
                         "paid": True,
                         "payment_method": info.get("from_payment_method"),
                         "payment_method_other": info.get("from_payment_method_other"),
-                    }).eq("id", info["to_id"]).execute()
+                    }).eq("league_id", CURRENT_LEAGUE_ID).eq("user_id", info["to_id"]).execute()
 
                 # Carry submission timestamps over too, so a manual entry's
                 # submission-time history (e.g. picks an admin logged for them
@@ -2547,11 +2549,14 @@ with tab_players:
                         # stale value, never save a method/other for someone unpaid.
                         selected_method = st.session_state.get(f"method_{pid}", "") if paid_checked else ""
                         other_val = st.session_state.get(f"other_{pid}", "") if (paid_checked and selected_method == "Other") else ""
-                        supabase.table("players").update({
+                        # paid/payment_method/payment_method_other live on
+                        # league_members, scoped to this league -- not on the
+                        # global players row (see shared.get_league_players).
+                        supabase.table("league_members").update({
                             "paid": bool(paid_checked),
                             "payment_method": selected_method or None,
                             "payment_method_other": other_val or None,
-                        }).eq("id", pid).execute()
+                        }).eq("league_id", CURRENT_LEAGUE_ID).eq("user_id", pid).execute()
                     st.success("Payment status updated.")
                 except Exception as e:
                     st.error(f"Database error: {e}")
