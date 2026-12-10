@@ -1256,249 +1256,6 @@ with tab_setup:
 
 
 with tab_picks:
-    # 6a. ADMIN PICK LOCK -- freezes picks for a week from writing straight to
-    # the real picks table as of a specific time, independent of each game's
-    # own kickoff-time lock (which still always applies on top of this). A
-    # locked-out player isn't blocked outright -- their picks are saved
-    # pending instead (see app.py's queue_picks_pending / picks.js's
-    # queuePendingPicks) -- approving/denying it here is what actually
-    # commits them (or not) -- see pick_lock_exceptions below.
-    st.subheader("🔒 Pick Lock")
-    lock_week = section_week_selector("pick_lock", active_week, "Week to manage the lock for:")
-
-    try:
-        _lock_row = supabase.table("week_pick_locks").select("*").eq("week_number", lock_week).eq("season_id", get_current_season_id()).maybe_single().execute().data
-    except Exception:
-        _lock_row = None
-
-    if _lock_row and _lock_row.get("lock_at"):
-        _lock_at_dt = datetime.fromisoformat(_lock_row["lock_at"].replace("Z", "+00:00"))
-        _lock_at_est = _lock_at_dt.astimezone(ZoneInfo("America/New_York"))
-        _lock_at_str = _lock_at_est.strftime("%a %m/%d %I:%M %p ET").replace(" 0", " ")
-        _is_locked_now = datetime.now(timezone.utc) >= _lock_at_dt
-        if _is_locked_now:
-            st.error(f"🔒 Locked as of {_lock_at_str} -- picks are frozen for everyone except approved exceptions.")
-        else:
-            st.info(f"⏳ Scheduled to lock at {_lock_at_str} (not locked yet).")
-        if st.button("Remove lock", key=f"remove_pick_lock_{lock_week}"):
-            supabase.table("week_pick_locks").delete().eq("week_number", lock_week).eq("season_id", get_current_season_id()).execute()
-            st.success("Lock removed.")
-            st.rerun()
-    else:
-        st.caption("No lock set for this week -- picks can be submitted/changed freely (subject to each game's own kickoff time).")
-
-    with st.expander("Set / change the lock time"):
-        _default_lock_dt = datetime.now(ZoneInfo("America/New_York")) + timedelta(days=1)
-        col_lock_date, col_lock_time = st.columns(2)
-        with col_lock_date:
-            new_lock_date = st.date_input("Lock date", value=_default_lock_dt.date(), key=f"pick_lock_date_{lock_week}")
-        with col_lock_time:
-            new_lock_time = st.time_input("Lock time", value=_default_lock_dt.time().replace(second=0, microsecond=0), key=f"pick_lock_time_{lock_week}")
-        st.caption("Eastern time. Once this time passes, nobody can submit or change picks for this week unless you approve an exception below.")
-        if st.button("🔒 Set lock", key=f"set_pick_lock_{lock_week}", type="primary"):
-            lock_local = datetime.combine(new_lock_date, new_lock_time).replace(tzinfo=ZoneInfo("America/New_York"))
-            lock_utc = lock_local.astimezone(timezone.utc)
-            supabase.table("week_pick_locks").delete().eq("week_number", lock_week).eq("season_id", get_current_season_id()).execute()
-            supabase.table("week_pick_locks").insert({
-                "week_number": lock_week, "lock_at": lock_utc.isoformat(), "set_by": user_id,
-                "season_id": get_current_season_id(),
-            }).execute()
-            _confirm_str = lock_utc.astimezone(ZoneInfo("America/New_York")).strftime("%a %m/%d %I:%M %p ET").replace(" 0", " ")
-            st.success(f"Picks for Week {lock_week} will lock at {_confirm_str}.")
-            st.rerun()
-
-    st.write("---")
-
-    # 6b. SPREAD LOCK -- a separate freeze from Pick Lock above. Pick Lock
-    # stops PLAYERS from submitting; this stops the NUMBER they're picking
-    # against from moving, by blocking any further re-pull or manual edit
-    # of spread_value for this week once the chosen time passes (see the
-    # guards in run_espn_sync and the manual spread-edit tool above). The
-    # actual freeze happens on the lock-spreads cron's schedule, not the
-    # instant this page loads -- see that function's README.
-    st.subheader("🔒📈 Spread Lock")
-    spread_lock_week = section_week_selector("spread_lock", active_week, "Week to manage the lock for:")
-
-    try:
-        _spread_lock_row = supabase.table("week_spread_locks").select("*").eq("week_number", spread_lock_week).eq("season_id", get_current_season_id()).maybe_single().execute().data
-    except Exception:
-        _spread_lock_row = None
-
-    if _spread_lock_row and _spread_lock_row.get("lock_at"):
-        _spread_lock_at_dt = datetime.fromisoformat(_spread_lock_row["lock_at"].replace("Z", "+00:00"))
-        _spread_lock_at_est = _spread_lock_at_dt.astimezone(ZoneInfo("America/New_York"))
-        _spread_lock_at_str = _spread_lock_at_est.strftime("%a %m/%d %I:%M %p ET").replace(" 0", " ")
-        if _spread_lock_row.get("locked_at"):
-            st.error(f"🔒 Locked as of {_spread_lock_at_str} -- this week's spreads are frozen; re-pulling or editing them is blocked.")
-        else:
-            st.info(f"⏳ Scheduled to lock at {_spread_lock_at_str} (not locked yet). Until then, re-pulling this week still updates the spread.")
-        if st.button("Remove lock", key=f"remove_spread_lock_{spread_lock_week}"):
-            supabase.table("week_spread_locks").delete().eq("week_number", spread_lock_week).eq("season_id", get_current_season_id()).execute()
-            if _spread_lock_row.get("locked_at"):
-                supabase.table("games").update({"spread_locked_at": None}).eq("week_number", spread_lock_week).eq("season_id", get_current_season_id()).execute()
-            st.success("Spread lock removed.")
-            st.rerun()
-    else:
-        st.caption("No spread lock set for this week -- re-pulling or editing a game's spread still updates what everyone sees, same as always.")
-
-    with st.expander("Set / change the spread lock time"):
-        _default_spread_lock_dt = datetime.now(ZoneInfo("America/New_York")) + timedelta(days=1)
-        col_spread_lock_date, col_spread_lock_time = st.columns(2)
-        with col_spread_lock_date:
-            new_spread_lock_date = st.date_input("Lock date", value=_default_spread_lock_dt.date(), key=f"spread_lock_date_{spread_lock_week}")
-        with col_spread_lock_time:
-            new_spread_lock_time = st.time_input("Lock time", value=_default_spread_lock_dt.time().replace(second=0, microsecond=0), key=f"spread_lock_time_{spread_lock_week}")
-        st.caption(
-            "Eastern time. Once this time passes, this week's games keep whatever spread they have at that "
-            "moment -- re-pulling or manually editing the spread is blocked from then on, and any picks "
-            "already submitted for this week are updated to match so everyone grades against the same number."
-        )
-        if st.button("🔒 Set spread lock", key=f"set_spread_lock_{spread_lock_week}", type="primary"):
-            spread_lock_local = datetime.combine(new_spread_lock_date, new_spread_lock_time).replace(tzinfo=ZoneInfo("America/New_York"))
-            spread_lock_utc = spread_lock_local.astimezone(timezone.utc)
-            supabase.table("week_spread_locks").delete().eq("week_number", spread_lock_week).eq("season_id", get_current_season_id()).execute()
-            supabase.table("week_spread_locks").insert({
-                "week_number": spread_lock_week, "lock_at": spread_lock_utc.isoformat(), "set_by": user_id,
-                "season_id": get_current_season_id(),
-            }).execute()
-            _spread_confirm_str = spread_lock_utc.astimezone(ZoneInfo("America/New_York")).strftime("%a %m/%d %I:%M %p ET").replace(" 0", " ")
-            st.success(f"Week {spread_lock_week}'s spreads will lock at {_spread_confirm_str}.")
-            st.rerun()
-
-    st.write("---")
-
-    # 6c. LEAGUE NOTICE -- an admin-postable message that shows to every
-    # player in THIS league on their next app open, until they tap to
-    # acknowledge it (see docs/js/app.js's checkAdminNotices/showNoticeModal
-    # and app.py's matching dialog). One active notice at a time per league
-    # -- posting a new one deactivates whatever was up before (active=False,
-    # not deleted, so the message stays around for history) and inserts a
-    # fresh row; since acknowledgment is tracked per notice ID, a player who
-    # already acked the old one still gets shown the new one.
-    st.subheader("📢 League Notice")
-
-    try:
-        _league_notice_row = supabase.table("admin_notices").select("*") \
-            .eq("league_id", CURRENT_LEAGUE_ID).eq("active", True) \
-            .order("created_at", desc=True).limit(1).maybe_single().execute().data
-    except Exception:
-        _league_notice_row = None
-
-    if _league_notice_row:
-        _ln_dt = datetime.fromisoformat(_league_notice_row["created_at"].replace("Z", "+00:00"))
-        _ln_est = _ln_dt.astimezone(ZoneInfo("America/New_York"))
-        _ln_str = _ln_est.strftime("%a %m/%d %I:%M %p ET").replace(" 0", " ")
-        st.info(f"📢 Posted {_ln_str}: \"{_league_notice_row['message']}\"")
-        if st.button("Remove notice", key="remove_league_notice"):
-            supabase.table("admin_notices").update({"active": False}).eq("id", _league_notice_row["id"]).execute()
-            st.success("Notice removed.")
-            st.rerun()
-    else:
-        st.caption("No notice currently posted for this league.")
-
-    with st.expander("Post / change the notice"):
-        new_league_notice_msg = st.text_area(
-            "Message", key="league_notice_text",
-            value=_league_notice_row["message"] if _league_notice_row else "",
-        )
-        st.caption(
-            "Posting replaces any notice currently up for this league. Players who already "
-            "acknowledged the old one will see the new one fresh."
-        )
-        if st.button("📢 Post Notice", key="post_league_notice", type="primary"):
-            if not new_league_notice_msg.strip():
-                st.error("Message can't be empty.")
-            else:
-                supabase.table("admin_notices").update({"active": False}) \
-                    .eq("league_id", CURRENT_LEAGUE_ID).eq("active", True).execute()
-                supabase.table("admin_notices").insert({
-                    "league_id": CURRENT_LEAGUE_ID, "message": new_league_notice_msg.strip(), "created_by": user_id,
-                }).execute()
-                st.success("Notice posted.")
-                st.rerun()
-
-    st.write("---")
-
-    # 6d. TIEBREAKER GAME -- only relevant if this league's tiebreaker chain
-    # (set in the Leagues tab's Edit League panel) includes the
-    # score-guess method; the game/deadline set here is what app.py's and
-    # docs/js/app.js's player-facing guess card point at, and what the
-    # standings tie-break resolution (Leaderboard.py / leaderboard.js)
-    # reads back. Per-season (not per-league) since the actual game --
-    # usually a bowl game or championship -- often isn't known until
-    # partway through the season.
-    st.subheader("🎯 Tiebreaker Game")
-    st.caption(
-        "Only used if this league's tiebreaker chain includes the score-guess method (set under the "
-        "Leagues tab). Players guess the combined final score of the game you pick here; closest guess "
-        "wins among players still tied once the season ends."
-    )
-
-    _tb_season_id = get_current_season_id()
-    _tb_season_row = supabase.table("seasons").select("tiebreaker_game_id, tiebreaker_guess_deadline").eq("id", _tb_season_id).maybe_single().execute().data or {}
-    _tb_games = (
-        supabase.table("games").select("id, display_text, week_number, kickoff_time")
-        .eq("season_id", _tb_season_id).order("week_number").order("kickoff_time").execute().data or []
-    )
-    _tb_games_by_id = {g["id"]: g for g in _tb_games}
-    _tb_current_game = _tb_games_by_id.get(_tb_season_row.get("tiebreaker_game_id"))
-
-    if _tb_current_game:
-        _tb_deadline_str = "no deadline set"
-        if _tb_season_row.get("tiebreaker_guess_deadline"):
-            _tb_deadline_dt = datetime.fromisoformat(_tb_season_row["tiebreaker_guess_deadline"].replace("Z", "+00:00"))
-            _tb_deadline_est = _tb_deadline_dt.astimezone(ZoneInfo("America/New_York"))
-            _tb_deadline_str = _tb_deadline_est.strftime("%a %m/%d %I:%M %p ET").replace(" 0", " ")
-        st.info(f"🎯 Week {_tb_current_game['week_number']}: **{_tb_current_game['display_text']}** — guesses close {_tb_deadline_str}")
-        if st.button("Remove tiebreaker game", key="remove_tiebreaker_game"):
-            supabase.rpc("remove_season_tiebreaker_game", {"p_season_id": _tb_season_id}).execute()
-            st.success("Tiebreaker game removed (any guesses already submitted were cleared too).")
-            st.rerun()
-    else:
-        st.caption("No tiebreaker game set for this season.")
-
-    with st.expander("Set / change the tiebreaker game"):
-        if not _tb_games:
-            st.caption("No games exist for this season yet — add games before setting a tiebreaker game.")
-        else:
-            _tb_default_index = next(
-                (i for i, g in enumerate(_tb_games) if g["id"] == _tb_season_row.get("tiebreaker_game_id")), 0
-            )
-            _tb_picked_game = st.selectbox(
-                "Which game:", options=_tb_games,
-                index=_tb_default_index,
-                format_func=lambda g: f"Week {g['week_number']}: {g['display_text']}",
-                key=f"tiebreaker_game_select_{_tb_season_id}",
-            )
-            _tb_default_deadline_dt = datetime.now(ZoneInfo("America/New_York")) + timedelta(days=1)
-            if _tb_season_row.get("tiebreaker_guess_deadline"):
-                _tb_default_deadline_dt = datetime.fromisoformat(
-                    _tb_season_row["tiebreaker_guess_deadline"].replace("Z", "+00:00")
-                ).astimezone(ZoneInfo("America/New_York"))
-            col_tb_date, col_tb_time = st.columns(2)
-            with col_tb_date:
-                _tb_deadline_date = st.date_input("Deadline date", value=_tb_default_deadline_dt.date(), key=f"tiebreaker_deadline_date_{_tb_season_id}")
-            with col_tb_time:
-                _tb_deadline_time = st.time_input(
-                    "Deadline time", value=_tb_default_deadline_dt.time().replace(second=0, microsecond=0),
-                    key=f"tiebreaker_deadline_time_{_tb_season_id}",
-                )
-            st.caption("Eastern time. Players can submit or change their guess any time before this.")
-            if st.button("🎯 Set Tiebreaker Game", key="set_tiebreaker_game", type="primary"):
-                _tb_deadline_local = datetime.combine(_tb_deadline_date, _tb_deadline_time).replace(tzinfo=ZoneInfo("America/New_York"))
-                _tb_deadline_utc = _tb_deadline_local.astimezone(timezone.utc)
-                try:
-                    supabase.rpc("set_season_tiebreaker_game", {
-                        "p_season_id": _tb_season_id,
-                        "p_game_id": _tb_picked_game["id"],
-                        "p_deadline": _tb_deadline_utc.isoformat(),
-                    }).execute()
-                    st.success("Tiebreaker game set.")
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Database error: {e}")
-
-    st.write("---")
 
     st.subheader("🔑 Pending Late Picks (Pick Lock Exceptions)")
     st.caption(
@@ -1777,86 +1534,247 @@ with tab_picks:
         confirm_removal(st.session_state.pending_removal)
 
     st.write("---")
+    with st.expander("🔒 Pick Lock", expanded=False):
+        # 6a. ADMIN PICK LOCK -- freezes picks for a week from writing straight to
+        # the real picks table as of a specific time, independent of each game's
+        # own kickoff-time lock (which still always applies on top of this). A
+        # locked-out player isn't blocked outright -- their picks are saved
+        # pending instead (see app.py's queue_picks_pending / picks.js's
+        # queuePendingPicks) -- approving/denying it here is what actually
+        # commits them (or not) -- see pick_lock_exceptions below.
+        lock_week = section_week_selector("pick_lock", active_week, "Week to manage the lock for:")
 
-    # 7. EXPORT EVERYONE'S PICKS (BEFORE GRADING)
-    st.subheader("📤 Export Everyone's Picks")
-    st.caption("The list you'd send out Saturday morning, before any games are graded -- just names and pick numbers.")
+        try:
+            _lock_row = supabase.table("week_pick_locks").select("*").eq("week_number", lock_week).eq("season_id", get_current_season_id()).maybe_single().execute().data
+        except Exception:
+            _lock_row = None
 
-    picks_export_week = section_week_selector("picks_export_week", active_week)
+        if _lock_row and _lock_row.get("lock_at"):
+            _lock_at_dt = datetime.fromisoformat(_lock_row["lock_at"].replace("Z", "+00:00"))
+            _lock_at_est = _lock_at_dt.astimezone(ZoneInfo("America/New_York"))
+            _lock_at_str = _lock_at_est.strftime("%a %m/%d %I:%M %p ET").replace(" 0", " ")
+            _is_locked_now = datetime.now(timezone.utc) >= _lock_at_dt
+            if _is_locked_now:
+                st.error(f"🔒 Locked as of {_lock_at_str} -- picks are frozen for everyone except approved exceptions.")
+            else:
+                st.info(f"⏳ Scheduled to lock at {_lock_at_str} (not locked yet).")
+            if st.button("Remove lock", key=f"remove_pick_lock_{lock_week}"):
+                supabase.table("week_pick_locks").delete().eq("week_number", lock_week).eq("season_id", get_current_season_id()).execute()
+                st.success("Lock removed.")
+                st.rerun()
+        else:
+            st.caption("No lock set for this week -- picks can be submitted/changed freely (subject to each game's own kickoff time).")
 
-    _season_id_export = get_current_season_id()
-    picks_export_games = supabase.table("games").select("*").eq("week_number", picks_export_week).eq("season_id", _season_id_export).execute().data
-    picks_export_picks = supabase.table("picks").select("*").eq("week_number", picks_export_week).eq("season_id", _season_id_export).execute().data
-    picks_export_players = get_league_players(CURRENT_LEAGUE_ID, order_by="username")
+        st.markdown("**Set / change the lock time:**")
+        _default_lock_dt = datetime.now(ZoneInfo("America/New_York")) + timedelta(days=1)
+        col_lock_date, col_lock_time = st.columns(2)
+        with col_lock_date:
+            new_lock_date = st.date_input("Lock date", value=_default_lock_dt.date(), key=f"pick_lock_date_{lock_week}")
+        with col_lock_time:
+            new_lock_time = st.time_input("Lock time", value=_default_lock_dt.time().replace(second=0, microsecond=0), key=f"pick_lock_time_{lock_week}")
+        st.caption("Eastern time. Once this time passes, nobody can submit or change picks for this week unless you approve an exception below.")
+        if st.button("🔒 Set lock", key=f"set_pick_lock_{lock_week}", type="primary"):
+            lock_local = datetime.combine(new_lock_date, new_lock_time).replace(tzinfo=ZoneInfo("America/New_York"))
+            lock_utc = lock_local.astimezone(timezone.utc)
+            supabase.table("week_pick_locks").delete().eq("week_number", lock_week).eq("season_id", get_current_season_id()).execute()
+            supabase.table("week_pick_locks").insert({
+                "week_number": lock_week, "lock_at": lock_utc.isoformat(), "set_by": user_id,
+                "season_id": get_current_season_id(),
+            }).execute()
+            _confirm_str = lock_utc.astimezone(ZoneInfo("America/New_York")).strftime("%a %m/%d %I:%M %p ET").replace(" 0", " ")
+            st.success(f"Picks for Week {lock_week} will lock at {_confirm_str}.")
+            st.rerun()
 
-    if not picks_export_games:
-        st.info(f"No games loaded for Week {picks_export_week} yet.")
-    elif not picks_export_picks:
-        st.info(f"No picks submitted yet for Week {picks_export_week}.")
-    else:
-        def build_picks_only_workbook(week_number, players_rows, picks_rows, games_rows):
-            numbers_map = compute_game_numbers(games_rows)
-            games_map = {g["game_id"]: g for g in games_rows}
+    st.write("---")
+    with st.expander("🔒📈 Spread Lock", expanded=False):
 
-            picks_by_user = {}
-            for pk in picks_rows:
-                g = games_map.get(pk["game_id"])
-                if not g:
-                    continue
-                nums = numbers_map.get(pk["game_id"], {})
-                is_fav = pk["selected_team"] == g.get("favorite_team")
-                num = nums.get("fav_num") if is_fav else nums.get("und_num")
-                if num is None:
-                    continue
-                picks_by_user.setdefault(pk["user_id"], []).append(num)
+        # 6b. SPREAD LOCK -- a separate freeze from Pick Lock above. Pick Lock
+        # stops PLAYERS from submitting; this stops the NUMBER they're picking
+        # against from moving, by blocking any further re-pull or manual edit
+        # of spread_value for this week once the chosen time passes (see the
+        # guards in run_espn_sync and the manual spread-edit tool above). The
+        # actual freeze happens on the lock-spreads cron's schedule, not the
+        # instant this page loads -- see that function's README.
+        spread_lock_week = section_week_selector("spread_lock", active_week, "Week to manage the lock for:")
 
-            wb = Workbook()
-            ws = wb.active
-            ws.title = f"Week {week_number} Picks"[:31]
+        try:
+            _spread_lock_row = supabase.table("week_spread_locks").select("*").eq("week_number", spread_lock_week).eq("season_id", get_current_season_id()).maybe_single().execute().data
+        except Exception:
+            _spread_lock_row = None
 
-            headers = ["Player", f"Week {week_number} Picks"]
-            ws.append(headers)
-            for col_idx in range(1, len(headers) + 1):
-                cell = ws.cell(row=1, column=col_idx)
-                cell.font = Font(name="Arial", bold=True, color="FFFFFF")
-                cell.fill = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
-                cell.alignment = Alignment(horizontal="center")
+        if _spread_lock_row and _spread_lock_row.get("lock_at"):
+            _spread_lock_at_dt = datetime.fromisoformat(_spread_lock_row["lock_at"].replace("Z", "+00:00"))
+            _spread_lock_at_est = _spread_lock_at_dt.astimezone(ZoneInfo("America/New_York"))
+            _spread_lock_at_str = _spread_lock_at_est.strftime("%a %m/%d %I:%M %p ET").replace(" 0", " ")
+            if _spread_lock_row.get("locked_at"):
+                st.error(f"🔒 Locked as of {_spread_lock_at_str} -- this week's spreads are frozen; re-pulling or editing them is blocked.")
+            else:
+                st.info(f"⏳ Scheduled to lock at {_spread_lock_at_str} (not locked yet). Until then, re-pulling this week still updates the spread.")
+            if st.button("Remove lock", key=f"remove_spread_lock_{spread_lock_week}"):
+                supabase.table("week_spread_locks").delete().eq("week_number", spread_lock_week).eq("season_id", get_current_season_id()).execute()
+                if _spread_lock_row.get("locked_at"):
+                    supabase.table("games").update({"spread_locked_at": None}).eq("week_number", spread_lock_week).eq("season_id", get_current_season_id()).execute()
+                st.success("Spread lock removed.")
+                st.rerun()
+        else:
+            st.caption("No spread lock set for this week -- re-pulling or editing a game's spread still updates what everyone sees, same as always.")
 
-            rows_with_picks = [p for p in players_rows if p["id"] in picks_by_user]
-            rows_with_picks.sort(key=lambda p: p["username"])
-
-            for p in rows_with_picks:
-                nums = sorted(picks_by_user[p["id"]])
-                ws.append([p["username"], ",".join(str(n) for n in nums)])
-                r_idx = ws.max_row
-                name_cell = ws.cell(row=r_idx, column=1)
-                name_cell.font = Font(name="Arial", bold=True)
-                paid_color = "FF00B050" if p.get("paid") else "FFFF0000"
-                name_cell.fill = PatternFill(start_color=paid_color, end_color=paid_color, fill_type="solid")
-                ws.cell(row=r_idx, column=2).font = Font(name="Arial")
-
-            for col_idx, header in enumerate(headers, start=1):
-                col_letter = get_column_letter(col_idx)
-                longest = max(
-                    [len(str(header))] +
-                    [len(str(ws.cell(row=r, column=col_idx).value or "")) for r in range(2, ws.max_row + 1)]
-                )
-                ws.column_dimensions[col_letter].width = min(longest + 3, 40)
-
-            ws.freeze_panes = "A2"
-
-            buffer = io.BytesIO()
-            wb.save(buffer)
-            buffer.seek(0)
-            return buffer
-
-        picks_only_buffer = build_picks_only_workbook(int(picks_export_week), picks_export_players, picks_export_picks, picks_export_games)
-        st.download_button(
-            f"⬇️ Download Week {int(picks_export_week)} Picks (.xlsx)",
-            data=picks_only_buffer,
-            file_name=f"week_{int(picks_export_week)}_picks.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        st.markdown("**Set / change the spread lock time:**")
+        _default_spread_lock_dt = datetime.now(ZoneInfo("America/New_York")) + timedelta(days=1)
+        col_spread_lock_date, col_spread_lock_time = st.columns(2)
+        with col_spread_lock_date:
+            new_spread_lock_date = st.date_input("Lock date", value=_default_spread_lock_dt.date(), key=f"spread_lock_date_{spread_lock_week}")
+        with col_spread_lock_time:
+            new_spread_lock_time = st.time_input("Lock time", value=_default_spread_lock_dt.time().replace(second=0, microsecond=0), key=f"spread_lock_time_{spread_lock_week}")
+        st.caption(
+            "Eastern time. Once this time passes, this week's games keep whatever spread they have at that "
+            "moment -- re-pulling or manually editing the spread is blocked from then on, and any picks "
+            "already submitted for this week are updated to match so everyone grades against the same number."
         )
+        if st.button("🔒 Set spread lock", key=f"set_spread_lock_{spread_lock_week}", type="primary"):
+            spread_lock_local = datetime.combine(new_spread_lock_date, new_spread_lock_time).replace(tzinfo=ZoneInfo("America/New_York"))
+            spread_lock_utc = spread_lock_local.astimezone(timezone.utc)
+            supabase.table("week_spread_locks").delete().eq("week_number", spread_lock_week).eq("season_id", get_current_season_id()).execute()
+            supabase.table("week_spread_locks").insert({
+                "week_number": spread_lock_week, "lock_at": spread_lock_utc.isoformat(), "set_by": user_id,
+                "season_id": get_current_season_id(),
+            }).execute()
+            _spread_confirm_str = spread_lock_utc.astimezone(ZoneInfo("America/New_York")).strftime("%a %m/%d %I:%M %p ET").replace(" 0", " ")
+            st.success(f"Week {spread_lock_week}'s spreads will lock at {_spread_confirm_str}.")
+            st.rerun()
+
+    st.write("---")
+    with st.expander("📢 League Notice", expanded=False):
+
+        # 6c. LEAGUE NOTICE -- an admin-postable message that shows to every
+        # player in THIS league on their next app open, until they tap to
+        # acknowledge it (see docs/js/app.js's checkAdminNotices/showNoticeModal
+        # and app.py's matching dialog). One active notice at a time per league
+        # -- posting a new one deactivates whatever was up before (active=False,
+        # not deleted, so the message stays around for history) and inserts a
+        # fresh row; since acknowledgment is tracked per notice ID, a player who
+        # already acked the old one still gets shown the new one.
+
+        try:
+            _league_notice_row = supabase.table("admin_notices").select("*") \
+                .eq("league_id", CURRENT_LEAGUE_ID).eq("active", True) \
+                .order("created_at", desc=True).limit(1).maybe_single().execute().data
+        except Exception:
+            _league_notice_row = None
+
+        if _league_notice_row:
+            _ln_dt = datetime.fromisoformat(_league_notice_row["created_at"].replace("Z", "+00:00"))
+            _ln_est = _ln_dt.astimezone(ZoneInfo("America/New_York"))
+            _ln_str = _ln_est.strftime("%a %m/%d %I:%M %p ET").replace(" 0", " ")
+            st.info(f"📢 Posted {_ln_str}: \"{_league_notice_row['message']}\"")
+            if st.button("Remove notice", key="remove_league_notice"):
+                supabase.table("admin_notices").update({"active": False}).eq("id", _league_notice_row["id"]).execute()
+                st.success("Notice removed.")
+                st.rerun()
+        else:
+            st.caption("No notice currently posted for this league.")
+
+        st.markdown("**Post / change the notice:**")
+        new_league_notice_msg = st.text_area(
+            "Message", key="league_notice_text",
+            value=_league_notice_row["message"] if _league_notice_row else "",
+        )
+        st.caption(
+            "Posting replaces any notice currently up for this league. Players who already "
+            "acknowledged the old one will see the new one fresh."
+        )
+        if st.button("📢 Post Notice", key="post_league_notice", type="primary"):
+            if not new_league_notice_msg.strip():
+                st.error("Message can't be empty.")
+            else:
+                supabase.table("admin_notices").update({"active": False}) \
+                    .eq("league_id", CURRENT_LEAGUE_ID).eq("active", True).execute()
+                supabase.table("admin_notices").insert({
+                    "league_id": CURRENT_LEAGUE_ID, "message": new_league_notice_msg.strip(), "created_by": user_id,
+                }).execute()
+                st.success("Notice posted.")
+                st.rerun()
+
+    st.write("---")
+    with st.expander("🎯 Tiebreaker Game", expanded=False):
+
+        # 6d. TIEBREAKER GAME -- only relevant if this league's tiebreaker chain
+        # (set in the Leagues tab's Edit League panel) includes the
+        # score-guess method; the game/deadline set here is what app.py's and
+        # docs/js/app.js's player-facing guess card point at, and what the
+        # standings tie-break resolution (Leaderboard.py / leaderboard.js)
+        # reads back. Per-season (not per-league) since the actual game --
+        # usually a bowl game or championship -- often isn't known until
+        # partway through the season.
+        st.caption(
+            "Only used if this league's tiebreaker chain includes the score-guess method (set under the "
+            "Leagues tab). Players guess the combined final score of the game you pick here; closest guess "
+            "wins among players still tied once the season ends."
+        )
+
+        _tb_season_id = get_current_season_id()
+        _tb_season_row = supabase.table("seasons").select("tiebreaker_game_id, tiebreaker_guess_deadline").eq("id", _tb_season_id).maybe_single().execute().data or {}
+        _tb_games = (
+            supabase.table("games").select("id, display_text, week_number, kickoff_time")
+            .eq("season_id", _tb_season_id).order("week_number").order("kickoff_time").execute().data or []
+        )
+        _tb_games_by_id = {g["id"]: g for g in _tb_games}
+        _tb_current_game = _tb_games_by_id.get(_tb_season_row.get("tiebreaker_game_id"))
+
+        if _tb_current_game:
+            _tb_deadline_str = "no deadline set"
+            if _tb_season_row.get("tiebreaker_guess_deadline"):
+                _tb_deadline_dt = datetime.fromisoformat(_tb_season_row["tiebreaker_guess_deadline"].replace("Z", "+00:00"))
+                _tb_deadline_est = _tb_deadline_dt.astimezone(ZoneInfo("America/New_York"))
+                _tb_deadline_str = _tb_deadline_est.strftime("%a %m/%d %I:%M %p ET").replace(" 0", " ")
+            st.info(f"🎯 Week {_tb_current_game['week_number']}: **{_tb_current_game['display_text']}** — guesses close {_tb_deadline_str}")
+            if st.button("Remove tiebreaker game", key="remove_tiebreaker_game"):
+                supabase.rpc("remove_season_tiebreaker_game", {"p_season_id": _tb_season_id}).execute()
+                st.success("Tiebreaker game removed (any guesses already submitted were cleared too).")
+                st.rerun()
+        else:
+            st.caption("No tiebreaker game set for this season.")
+
+        st.markdown("**Set / change the tiebreaker game:**")
+        if not _tb_games:
+            st.caption("No games exist for this season yet — add games before setting a tiebreaker game.")
+        else:
+            _tb_default_index = next(
+                (i for i, g in enumerate(_tb_games) if g["id"] == _tb_season_row.get("tiebreaker_game_id")), 0
+            )
+            _tb_picked_game = st.selectbox(
+                "Which game:", options=_tb_games,
+                index=_tb_default_index,
+                format_func=lambda g: f"Week {g['week_number']}: {g['display_text']}",
+                key=f"tiebreaker_game_select_{_tb_season_id}",
+            )
+            _tb_default_deadline_dt = datetime.now(ZoneInfo("America/New_York")) + timedelta(days=1)
+            if _tb_season_row.get("tiebreaker_guess_deadline"):
+                _tb_default_deadline_dt = datetime.fromisoformat(
+                    _tb_season_row["tiebreaker_guess_deadline"].replace("Z", "+00:00")
+                ).astimezone(ZoneInfo("America/New_York"))
+            col_tb_date, col_tb_time = st.columns(2)
+            with col_tb_date:
+                _tb_deadline_date = st.date_input("Deadline date", value=_tb_default_deadline_dt.date(), key=f"tiebreaker_deadline_date_{_tb_season_id}")
+            with col_tb_time:
+                _tb_deadline_time = st.time_input(
+                    "Deadline time", value=_tb_default_deadline_dt.time().replace(second=0, microsecond=0),
+                    key=f"tiebreaker_deadline_time_{_tb_season_id}",
+                )
+            st.caption("Eastern time. Players can submit or change their guess any time before this.")
+            if st.button("🎯 Set Tiebreaker Game", key="set_tiebreaker_game", type="primary"):
+                _tb_deadline_local = datetime.combine(_tb_deadline_date, _tb_deadline_time).replace(tzinfo=ZoneInfo("America/New_York"))
+                _tb_deadline_utc = _tb_deadline_local.astimezone(timezone.utc)
+                try:
+                    supabase.rpc("set_season_tiebreaker_game", {
+                        "p_season_id": _tb_season_id,
+                        "p_game_id": _tb_picked_game["id"],
+                        "p_deadline": _tb_deadline_utc.isoformat(),
+                    }).execute()
+                    st.success("Tiebreaker game set.")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Database error: {e}")
 
     st.write("---")
 
@@ -2310,7 +2228,7 @@ with tab_grading:
     # to re-grade them. Uses the exact same formula as the grading loop,
     # just reading each already-final game's own (self-healed) stored
     # favorite_team_home/scores instead of re-fetching ESPN.
-    with st.expander("🔁 Recompute Pick Margins"):
+    with st.expander("🔁 Recompute Pick Margins (rare -- backfill only)"):
         st.caption(
             "Backfills picks.margin for every graded pick in the current season, using the same "
             "formula the grading loop above uses going forward. Doesn't touch result (win/loss) -- "
@@ -2869,7 +2787,89 @@ with tab_exports:
 
     st.write("---")
 
-    # 9a. EXPORT FINAL SCORES (separate from the pre-game slate export above --
+    # 9a. EXPORT EVERYONE'S PICKS (BEFORE GRADING)
+    st.subheader("📤 Export Everyone's Picks")
+    st.caption("The list you'd send out Saturday morning, before any games are graded -- just names and pick numbers.")
+
+    picks_export_week = section_week_selector("picks_export_week", active_week)
+
+    _season_id_export = get_current_season_id()
+    picks_export_games = supabase.table("games").select("*").eq("week_number", picks_export_week).eq("season_id", _season_id_export).execute().data
+    picks_export_picks = supabase.table("picks").select("*").eq("week_number", picks_export_week).eq("season_id", _season_id_export).execute().data
+    picks_export_players = get_league_players(CURRENT_LEAGUE_ID, order_by="username")
+
+    if not picks_export_games:
+        st.info(f"No games loaded for Week {picks_export_week} yet.")
+    elif not picks_export_picks:
+        st.info(f"No picks submitted yet for Week {picks_export_week}.")
+    else:
+        def build_picks_only_workbook(week_number, players_rows, picks_rows, games_rows):
+            numbers_map = compute_game_numbers(games_rows)
+            games_map = {g["game_id"]: g for g in games_rows}
+
+            picks_by_user = {}
+            for pk in picks_rows:
+                g = games_map.get(pk["game_id"])
+                if not g:
+                    continue
+                nums = numbers_map.get(pk["game_id"], {})
+                is_fav = pk["selected_team"] == g.get("favorite_team")
+                num = nums.get("fav_num") if is_fav else nums.get("und_num")
+                if num is None:
+                    continue
+                picks_by_user.setdefault(pk["user_id"], []).append(num)
+
+            wb = Workbook()
+            ws = wb.active
+            ws.title = f"Week {week_number} Picks"[:31]
+
+            headers = ["Player", f"Week {week_number} Picks"]
+            ws.append(headers)
+            for col_idx in range(1, len(headers) + 1):
+                cell = ws.cell(row=1, column=col_idx)
+                cell.font = Font(name="Arial", bold=True, color="FFFFFF")
+                cell.fill = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
+                cell.alignment = Alignment(horizontal="center")
+
+            rows_with_picks = [p for p in players_rows if p["id"] in picks_by_user]
+            rows_with_picks.sort(key=lambda p: p["username"])
+
+            for p in rows_with_picks:
+                nums = sorted(picks_by_user[p["id"]])
+                ws.append([p["username"], ",".join(str(n) for n in nums)])
+                r_idx = ws.max_row
+                name_cell = ws.cell(row=r_idx, column=1)
+                name_cell.font = Font(name="Arial", bold=True)
+                paid_color = "FF00B050" if p.get("paid") else "FFFF0000"
+                name_cell.fill = PatternFill(start_color=paid_color, end_color=paid_color, fill_type="solid")
+                ws.cell(row=r_idx, column=2).font = Font(name="Arial")
+
+            for col_idx, header in enumerate(headers, start=1):
+                col_letter = get_column_letter(col_idx)
+                longest = max(
+                    [len(str(header))] +
+                    [len(str(ws.cell(row=r, column=col_idx).value or "")) for r in range(2, ws.max_row + 1)]
+                )
+                ws.column_dimensions[col_letter].width = min(longest + 3, 40)
+
+            ws.freeze_panes = "A2"
+
+            buffer = io.BytesIO()
+            wb.save(buffer)
+            buffer.seek(0)
+            return buffer
+
+        picks_only_buffer = build_picks_only_workbook(int(picks_export_week), picks_export_players, picks_export_picks, picks_export_games)
+        st.download_button(
+            f"⬇️ Download Week {int(picks_export_week)} Picks (.xlsx)",
+            data=picks_only_buffer,
+            file_name=f"week_{int(picks_export_week)}_picks.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+
+    st.write("---")
+
+    # 9b. EXPORT FINAL SCORES (separate from the pre-game slate export above --
     # deliberately not touching that one, since it goes out on WhatsApp as-is)
     st.subheader("🏁 Export Final Scores & Spreads")
     st.caption("For after the week wraps up -- teams, spread, and final score, with whoever covered highlighted. No kickoff times or TV.")
@@ -3650,6 +3650,7 @@ with tab_leagues:
     if not IS_SUPER_ADMIN:
         st.info("Only a super admin can create leagues or manage another league's roster from here.")
     else:
+        st.caption(f"🌐 **Super Admin Tools** -- these settings affect every league, not just {CURRENT_LEAGUE['name']}.")
         st.subheader("🏈 Leagues")
         st.caption(
             "As super admin you can see and manage every league. Once a league has its own admin, "
