@@ -243,7 +243,10 @@ def compute_pool_summary(season, players):
     else:
         places = [("1st", 100.0)]
 
-    payouts = [(label, round(collected * pct / 100, 2)) for label, pct in places]
+    # Each payout entry carries both the percentage and the dollar amount
+    # it's currently worth, so callers can show "1st: 75% ($600.00)"
+    # instead of just the dollar figure.
+    payouts = [(label, pct, round(collected * pct / 100, 2)) for label, pct in places]
 
     return {
         "buyin": buyin,

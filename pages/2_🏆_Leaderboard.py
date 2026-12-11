@@ -290,7 +290,7 @@ st.write("Running tab of each participant's record week over week.")
 # tracking a pool (no buy-in amount set for the current season).
 _pool_summary = compute_pool_summary(get_current_season(), get_league_players(CURRENT_LEAGUE_ID))
 if _pool_summary:
-    _pool_bits = "  ·  ".join(f"{label} ${amt:,.2f}" for label, amt in _pool_summary["payouts"])
+    _pool_bits = "  ·  ".join(f"{label} {pct:g}% (${amt:,.2f})" for label, pct, amt in _pool_summary["payouts"])
     _lb_free_play_note = (
         f" ({_pool_summary['free_play_count']} on a free play, not counted)"
         if _pool_summary["free_play_count"] else ""
