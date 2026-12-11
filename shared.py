@@ -255,3 +255,21 @@ def compute_pool_summary(season, players):
         "mode": mode,
         "payouts": payouts,
     }
+
+
+def md_hard_breaks(text):
+    """Turns every line break an admin typed into an actually-visible line
+    break when rendered through st.write/st.markdown/st.info. Streamlit's
+    markdown renderer treats a single trailing newline as a soft break --
+    collapsed to a space, same as plain CommonMark -- and only shows a
+    real line break for a line ending in two-or-more spaces, or a blank
+    line between paragraphs. Someone typing a multi-line notice
+    reasonably expects every Enter they pressed to show up as a new
+    line, so this normalizes line endings and forces a hard break after
+    each one. Bold/italic/bullets/etc. still render as ordinary markdown
+    -- this only touches line-break behavior. Mirrored on the PWA side
+    by renderNoticeMarkup() in docs/js/app.js so a notice looks the same
+    on the website and in the app."""
+    if not text:
+        return text
+    return text.replace("\r\n", "\n").replace("\n", "  \n")

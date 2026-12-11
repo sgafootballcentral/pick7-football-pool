@@ -23,6 +23,7 @@ from shared import (
     get_current_season as _shared_get_current_season,
     get_user_leagues as _shared_get_user_leagues,
     is_league_admin as _shared_is_league_admin,
+    md_hard_breaks,
 )
 
 # 1. Connection and Secrets Verification
@@ -286,7 +287,7 @@ def show_admin_notice_dialog(notice, is_app_wide, league_name):
     posted_dt = datetime.fromisoformat(notice["created_at"].replace("Z", "+00:00")).astimezone(ZoneInfo("America/New_York"))
     posted_str = posted_dt.strftime("%a %m/%d").replace(" 0", " ")
     st.caption(f"Posted {posted_str}" + (f" · {league_name}" if not is_app_wide and league_name else ""))
-    st.write(notice["message"])
+    st.write(md_hard_breaks(notice["message"]))
     if st.button("Got it!", use_container_width=True, type="primary"):
         try:
             supabase.table("notice_acknowledgments").insert({"notice_id": notice["id"], "user_id": user.id}).execute()

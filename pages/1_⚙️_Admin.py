@@ -32,6 +32,7 @@ from shared import (
     get_league_players as _shared_get_league_players,
     fetch_all_rows as _shared_fetch_all_rows,
     compute_pool_summary,
+    md_hard_breaks,
 )
 from openpyxl import Workbook
 from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
@@ -1600,7 +1601,7 @@ with tab_picks:
             _ln_dt = datetime.fromisoformat(_league_notice_row["created_at"].replace("Z", "+00:00"))
             _ln_est = _ln_dt.astimezone(ZoneInfo("America/New_York"))
             _ln_str = _ln_est.strftime("%a %m/%d %I:%M %p ET").replace(" 0", " ")
-            st.info(f"📢 Posted {_ln_str}: \"{_league_notice_row['message']}\"")
+            st.info(f"📢 Posted {_ln_str}: \"{md_hard_breaks(_league_notice_row['message'])}\"")
             if st.button("Remove notice", key="remove_league_notice"):
                 supabase.table("admin_notices").update({"active": False}).eq("id", _league_notice_row["id"]).execute()
                 st.success("Notice removed.")
@@ -3832,7 +3833,7 @@ with tab_leagues:
             _aw_dt = datetime.fromisoformat(_appwide_notice_row["created_at"].replace("Z", "+00:00"))
             _aw_est = _aw_dt.astimezone(ZoneInfo("America/New_York"))
             _aw_str = _aw_est.strftime("%a %m/%d %I:%M %p ET").replace(" 0", " ")
-            st.info(f"📢 Posted {_aw_str}: \"{_appwide_notice_row['message']}\"")
+            st.info(f"📢 Posted {_aw_str}: \"{md_hard_breaks(_appwide_notice_row['message'])}\"")
             if st.button("Remove notice", key="remove_appwide_notice"):
                 supabase.table("admin_notices").update({"active": False}).eq("id", _appwide_notice_row["id"]).execute()
                 st.success("Notice removed.")

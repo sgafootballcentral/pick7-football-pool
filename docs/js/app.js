@@ -403,7 +403,7 @@ function showNoticeModal(queue) {
       <h3 style="text-align:center; margin-top:0;">\u{1F4E2} ${isAppWide ? "App-wide notice" : "Notice from your league admin"}</h3>
       <div class="card">
         <div class="hint">Posted ${escapeHtml(postedStr)}${!isAppWide && state.currentLeague ? " \u00B7 " + escapeHtml(state.currentLeague.name) : ""}</div>
-        <div style="margin-top:6px; line-height:1.5;">${escapeHtml(notice.message)}</div>
+        <div style="margin-top:6px; line-height:1.5;">${renderNoticeMarkup(notice.message)}</div>
       </div>
       <button class="btn btn-primary" id="notice-ack-btn" style="margin-top:4px;">Got it</button>
     </div>
@@ -3195,6 +3195,69 @@ export function escapeHtml(str) {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+// Minimal, safe-by-construction markdown-ish renderer for admin notices,
+// so a notice looks the same in the app as it does on the website (where
+// Streamlit's own markdown renderer handles it -- see shared.py's
+// md_hard_breaks for that side's line-break fix). Escapes all text FIRST
+// via escapeHtml, then only ever emits the small fixed set of tags
+// below built from that already-escaped text -- an admin's notice can
+// never inject real HTML/script through this, whatever they type.
+// Supports: a blank line starts a new paragraph, every other line break
+// is still a visible line break (not collapsed, the way plain HTML
+// normally would), **bold**/__bold__, *italic*/_italic_, and "- "/"* "
+// bullet lines become a real list.
+function inlineNoticeMarkup(line) {
+  let html = escapeHtml(line);
+  html = html.replace(/\*\*(.+?)\*\*|__(.+?)__/g, (_, a, b) => `<strong>${a || b}</strong>`);
+  html = html.replace(/\*(.+?)\*|_(.+?)_/g, (_, a, b) => `<em>${a || b}</em>`);
+  return html;
+}
+
+export function renderNoticeMarkup(raw) {
+  if (!raw) return "";
+  const lines = String(raw).replace(/\r\n/g, "\n").split("\n");
+  let html = "";
+  let paraLines = [];
+  let listItems = [];
+
+  const flushPara = () => {
+    if (paraLines.length) {
+      html += `<p style="margin:0 0 8px 0;">${paraLines.map(inlineNoticeMarkup).join("<br>")}</p>`;
+      paraLines = [];
+    }
+  };
+  const flushList = () => {
+    if (listItems.length) {
+      html += `<ul style="margin:4px 0 8px 20px; padding:0;">${listItems
+        .map((item) => `<li>${inlineNoticeMarkup(item)}</li>`)
+        .join("")}</ul>`;
+      listItems = [];
+    }
+  };
+
+  // Line by line rather than paragraph-first, so a bullet list immediately
+  // following a plain line (no blank line between, e.g. "Reminders:\n- ...")
+  // still becomes a real list instead of being swallowed into one <p> with
+  // the literal "- " left in as text.
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const bulletMatch = trimmed.match(/^[-*]\s+(.*)$/);
+    if (trimmed === "") {
+      flushPara();
+      flushList();
+    } else if (bulletMatch) {
+      flushPara();
+      listItems.push(bulletMatch[1]);
+    } else {
+      flushList();
+      paraLines.push(line);
+    }
+  }
+  flushPara();
+  flushList();
+  return html;
 }
 
 function renderJoinLeagueGate(el) {
