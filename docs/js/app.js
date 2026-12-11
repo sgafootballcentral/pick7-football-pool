@@ -207,7 +207,7 @@ async function refreshCurrentSeason() {
   try {
     const { data: season } = await supabase
       .from("seasons")
-      .select("id, year, label, pick_count_mode, pick_count_exact, sync_leagues, season_weeks, default_lock_offset_minutes, tiebreaker_game_id, tiebreaker_guess_deadline")
+      .select("id, year, label, pick_count_mode, pick_count_exact, sync_leagues, season_weeks, default_lock_offset_minutes, tiebreaker_game_id, tiebreaker_guess_deadline, league_format, grading_method")
       .eq("league_id", state.currentLeague.id)
       .eq("is_current", true)
       .single();
@@ -1874,6 +1874,9 @@ function openCreateLeaguePanel() {
   let created = null; // { name, invite_code }
   let pickCountMode = "exact";
   let lengthMode = "weeks";
+  let leagueFormat = "season";
+  let gradingMethod = "spread";
+  let sport = "CFB";
   const thisYear = new Date().getFullYear();
 
   function panelRedraw() {
@@ -1913,6 +1916,22 @@ function openCreateLeaguePanel() {
           <label>League name</label>
           <input type="text" id="create-league-name" placeholder="e.g. Downtown Dynasty">
         </div>
+        <div class="field">
+          <label>League format</label>
+          <div class="seg-toggle">
+            <div class="seg-toggle-opt">
+              <input type="radio" name="create-league-format" id="create-league-format-season" ${leagueFormat === "season" ? "checked" : ""}>
+              <label for="create-league-format-season">\u{1F4C5} Full Season</label>
+            </div>
+            <div class="seg-toggle-opt">
+              <input type="radio" name="create-league-format" id="create-league-format-playoff" ${leagueFormat === "playoff_bracket" ? "checked" : ""}>
+              <label for="create-league-format-playoff">\u{1F3C6} Playoff Bracket</label>
+            </div>
+          </div>
+          <div class="hint">${leagueFormat === "playoff_bracket"
+            ? "Turns on the bracket view on the Picks tab, and limits this league to a single sport below instead of syncing both."
+            : "What every league looks like today -- weekly picks, no bracket view, sync one or both sports below."}</div>
+        </div>
         <div class="section-label">First Season</div>
         <div class="hint" style="margin-bottom:10px;">Every league starts with its own season -- set it up however this league plays.</div>
         <div class="field">
@@ -1933,10 +1952,43 @@ function openCreateLeaguePanel() {
           </div>
           <div class="hint">Exactly <input type="number" id="create-league-pick-count" class="inline-num" value="7" min="1" ${pickCountMode === "exact" ? "" : "disabled"}> games each week -- or pick every game on the slate (e.g. a playoff round).</div>
         </div>
+        ${leagueFormat === "playoff_bracket" ? `
+        <div class="field">
+          <label>Sport</label>
+          <div class="seg-toggle">
+            <div class="seg-toggle-opt">
+              <input type="radio" name="create-league-sport" id="create-league-sport-cfb" ${sport === "CFB" ? "checked" : ""}>
+              <label for="create-league-sport-cfb">\u{1F393} CFB Playoffs</label>
+            </div>
+            <div class="seg-toggle-opt">
+              <input type="radio" name="create-league-sport" id="create-league-sport-nfl" ${sport === "NFL" ? "checked" : ""}>
+              <label for="create-league-sport-nfl">\u{1F3C8} NFL Playoffs</label>
+            </div>
+          </div>
+          <div class="hint">A bracket only makes sense for one sport at a time.</div>
+        </div>
+        ` : `
         <div class="field">
           <label>Sync games from</label>
           <div class="check-row"><input type="checkbox" id="create-league-nfl" checked><span>\u{1F3C8} NFL</span></div>
           <div class="check-row"><input type="checkbox" id="create-league-cfb" checked><span>\u{1F393} College Football</span></div>
+        </div>
+        `}
+        <div class="field">
+          <label>Grading method</label>
+          <div class="seg-toggle">
+            <div class="seg-toggle-opt">
+              <input type="radio" name="create-league-grading" id="create-league-grading-spread" ${gradingMethod === "spread" ? "checked" : ""}>
+              <label for="create-league-grading-spread">Against the Spread</label>
+            </div>
+            <div class="seg-toggle-opt">
+              <input type="radio" name="create-league-grading" id="create-league-grading-straight" ${gradingMethod === "straight_up" ? "checked" : ""}>
+              <label for="create-league-grading-straight">Straight-Up Winner</label>
+            </div>
+          </div>
+          <div class="hint">${gradingMethod === "straight_up"
+            ? "Just pick who wins -- no spread shown, and a game can be picked before a line even exists."
+            : "Picks are graded against the line, same as a regular pool."}</div>
         </div>
         <div class="field">
           <label>Season length</label>
@@ -1976,6 +2028,12 @@ function openCreateLeaguePanel() {
     panel.querySelector("#create-league-pick-all")?.addEventListener("change", () => { pickCountMode = "all"; panelRedraw(); });
     panel.querySelector("#create-league-len-weeks")?.addEventListener("change", () => { lengthMode = "weeks"; panelRedraw(); });
     panel.querySelector("#create-league-len-date")?.addEventListener("change", () => { lengthMode = "date"; panelRedraw(); });
+    panel.querySelector("#create-league-format-season")?.addEventListener("change", () => { leagueFormat = "season"; panelRedraw(); });
+    panel.querySelector("#create-league-format-playoff")?.addEventListener("change", () => { leagueFormat = "playoff_bracket"; panelRedraw(); });
+    panel.querySelector("#create-league-sport-cfb")?.addEventListener("change", () => { sport = "CFB"; panelRedraw(); });
+    panel.querySelector("#create-league-sport-nfl")?.addEventListener("change", () => { sport = "NFL"; panelRedraw(); });
+    panel.querySelector("#create-league-grading-spread")?.addEventListener("change", () => { gradingMethod = "spread"; panelRedraw(); });
+    panel.querySelector("#create-league-grading-straight")?.addEventListener("change", () => { gradingMethod = "straight_up"; panelRedraw(); });
     panel.querySelector("#create-league-cancel-btn")?.addEventListener("click", () => panel.remove());
     panel.querySelector("#create-league-confirm-btn")?.addEventListener("click", async () => {
       const name = (panel.querySelector("#create-league-name").value || "").trim();
@@ -1983,10 +2041,12 @@ function openCreateLeaguePanel() {
       const pickCountExact = parseInt(panel.querySelector("#create-league-pick-count").value, 10);
       const lockOffsetRaw = (panel.querySelector("#create-league-lock-offset").value || "").trim();
       const lockOffset = lockOffsetRaw === "" ? null : parseInt(lockOffsetRaw, 10);
-      const syncLeagues = [
-        panel.querySelector("#create-league-nfl").checked ? "NFL" : null,
-        panel.querySelector("#create-league-cfb").checked ? "CFB" : null,
-      ].filter(Boolean);
+      const syncLeagues = leagueFormat === "playoff_bracket"
+        ? [sport]
+        : [
+            panel.querySelector("#create-league-nfl")?.checked ? "NFL" : null,
+            panel.querySelector("#create-league-cfb")?.checked ? "CFB" : null,
+          ].filter(Boolean);
 
       let seasonWeeks;
       if (lengthMode === "weeks") {
@@ -2022,6 +2082,8 @@ function openCreateLeaguePanel() {
           p_sync_leagues: syncLeagues,
           p_season_weeks: seasonWeeks,
           p_default_lock_offset_minutes: lockOffset,
+          p_league_format: leagueFormat,
+          p_grading_method: gradingMethod,
         });
         await refreshLeagues();
         const newLeague = state.userLeagues.find((l) => String(l.id) === String(newLeagueId));
@@ -2157,6 +2219,9 @@ function openEditLeaguePanel(afterSave = render) {
   let saving = false;
   let msg = "";
   let pickCountMode = season.pick_count_mode === "all" ? "all" : "exact";
+  let leagueFormat = season.league_format || "season";
+  let gradingMethod = season.grading_method || "spread";
+  let sport = (season.sync_leagues && season.sync_leagues[0]) || "CFB";
   // Mirrors openStartSeasonPanel: "weeks" keeps today's plain number-input
   // behavior (the default, so nothing changes for existing leagues);
   // "date" lets a super admin set start/end dates instead and have the
@@ -2179,6 +2244,22 @@ function openEditLeaguePanel(afterSave = render) {
           <label>League name</label>
           <input type="text" id="edit-league-name" value="${escapeHtml(league.name)}">
         </div>
+        <div class="field">
+          <label>League format</label>
+          <div class="seg-toggle">
+            <div class="seg-toggle-opt">
+              <input type="radio" name="edit-league-format" id="edit-league-format-season" ${leagueFormat === "season" ? "checked" : ""}>
+              <label for="edit-league-format-season">📅 Full Season</label>
+            </div>
+            <div class="seg-toggle-opt">
+              <input type="radio" name="edit-league-format" id="edit-league-format-playoff" ${leagueFormat === "playoff_bracket" ? "checked" : ""}>
+              <label for="edit-league-format-playoff">🏆 Playoff Bracket</label>
+            </div>
+          </div>
+          <div class="hint">${leagueFormat === "playoff_bracket"
+            ? "Turns on the bracket view on the Picks tab, and limits this league to a single sport below instead of syncing both."
+            : "What every league looks like today -- weekly picks, no bracket view, sync one or both sports below."}</div>
+        </div>
         <div class="section-label">Current Season</div>
         <div class="hint" style="margin-bottom:10px;">These apply to the season already in progress -- changing them doesn't touch past weeks' games or picks.</div>
         <div class="field">
@@ -2195,10 +2276,43 @@ function openEditLeaguePanel(afterSave = render) {
           </div>
           <div class="hint">Exactly <input type="number" id="edit-league-pick-count" class="inline-num" value="${season.pick_count_exact || 7}" min="1" ${pickCountMode === "exact" ? "" : "disabled"}> games each week -- or pick every game on the slate (e.g. a playoff round).</div>
         </div>
+        ${leagueFormat === "playoff_bracket" ? `
+        <div class="field">
+          <label>Sport</label>
+          <div class="seg-toggle">
+            <div class="seg-toggle-opt">
+              <input type="radio" name="edit-league-sport" id="edit-league-sport-cfb" ${sport === "CFB" ? "checked" : ""}>
+              <label for="edit-league-sport-cfb">🎓 CFB Playoffs</label>
+            </div>
+            <div class="seg-toggle-opt">
+              <input type="radio" name="edit-league-sport" id="edit-league-sport-nfl" ${sport === "NFL" ? "checked" : ""}>
+              <label for="edit-league-sport-nfl">🏈 NFL Playoffs</label>
+            </div>
+          </div>
+          <div class="hint">A bracket only makes sense for one sport at a time.</div>
+        </div>
+        ` : `
         <div class="field">
           <label>Sync games from</label>
           <div class="check-row"><input type="checkbox" id="edit-league-league-nfl" ${syncLeagues.includes("NFL") ? "checked" : ""}><span>🏈 NFL</span></div>
           <div class="check-row"><input type="checkbox" id="edit-league-league-cfb" ${syncLeagues.includes("CFB") ? "checked" : ""}><span>🎓 College Football</span></div>
+        </div>
+        `}
+        <div class="field">
+          <label>Grading method</label>
+          <div class="seg-toggle">
+            <div class="seg-toggle-opt">
+              <input type="radio" name="edit-league-grading" id="edit-league-grading-spread" ${gradingMethod === "spread" ? "checked" : ""}>
+              <label for="edit-league-grading-spread">Against the Spread</label>
+            </div>
+            <div class="seg-toggle-opt">
+              <input type="radio" name="edit-league-grading" id="edit-league-grading-straight" ${gradingMethod === "straight_up" ? "checked" : ""}>
+              <label for="edit-league-grading-straight">Straight-Up Winner</label>
+            </div>
+          </div>
+          <div class="hint">${gradingMethod === "straight_up"
+            ? "Just pick who wins -- no spread shown, and a game can be picked before a line even exists."
+            : "Picks are graded against the line, same as a regular pool."}</div>
         </div>
         <div class="field">
           <label>Default pick-lock (optional)</label>
@@ -2253,16 +2367,24 @@ function openEditLeaguePanel(afterSave = render) {
     panel.querySelector("#edit-league-pick-all")?.addEventListener("change", () => { pickCountMode = "all"; panelRedraw(); });
     panel.querySelector("#edit-league-len-weeks")?.addEventListener("change", () => { lengthMode = "weeks"; panelRedraw(); });
     panel.querySelector("#edit-league-len-date")?.addEventListener("change", () => { lengthMode = "date"; panelRedraw(); });
+    panel.querySelector("#edit-league-format-season")?.addEventListener("change", () => { leagueFormat = "season"; panelRedraw(); });
+    panel.querySelector("#edit-league-format-playoff")?.addEventListener("change", () => { leagueFormat = "playoff_bracket"; panelRedraw(); });
+    panel.querySelector("#edit-league-sport-cfb")?.addEventListener("change", () => { sport = "CFB"; panelRedraw(); });
+    panel.querySelector("#edit-league-sport-nfl")?.addEventListener("change", () => { sport = "NFL"; panelRedraw(); });
+    panel.querySelector("#edit-league-grading-spread")?.addEventListener("change", () => { gradingMethod = "spread"; panelRedraw(); });
+    panel.querySelector("#edit-league-grading-straight")?.addEventListener("change", () => { gradingMethod = "straight_up"; panelRedraw(); });
     panel.querySelector("#edit-league-cancel-btn")?.addEventListener("click", () => panel.remove());
     panel.querySelector("#edit-league-save-btn")?.addEventListener("click", async () => {
       const name = (panel.querySelector("#edit-league-name").value || "").trim();
       const pickCountExact = parseInt(panel.querySelector("#edit-league-pick-count").value, 10);
       const lockOffsetRaw = (panel.querySelector("#edit-league-lock-offset").value || "").trim();
       const lockOffset = lockOffsetRaw === "" ? null : parseInt(lockOffsetRaw, 10);
-      const syncLeaguesNew = [
-        panel.querySelector("#edit-league-league-nfl").checked ? "NFL" : null,
-        panel.querySelector("#edit-league-league-cfb").checked ? "CFB" : null,
-      ].filter(Boolean);
+      const syncLeaguesNew = leagueFormat === "playoff_bracket"
+        ? [sport]
+        : [
+            panel.querySelector("#edit-league-league-nfl")?.checked ? "NFL" : null,
+            panel.querySelector("#edit-league-league-cfb")?.checked ? "CFB" : null,
+          ].filter(Boolean);
       let seasonWeeks = null;
       if (state.isSuperAdmin) {
         if (lengthMode === "weeks") {
@@ -2311,6 +2433,8 @@ function openEditLeaguePanel(afterSave = render) {
           p_sync_leagues: syncLeaguesNew,
           p_default_lock_offset_minutes: lockOffset,
           p_season_weeks: seasonWeeks,
+          p_league_format: leagueFormat,
+          p_grading_method: gradingMethod,
         });
         await refreshLeagues();
         await refreshCurrentSeason();
@@ -2474,6 +2598,9 @@ function openStartSeasonPanel(afterSave = render) {
   // "every game", CFB only, a short season).
   let pickCountMode = "exact";
   let lengthMode = "weeks";
+  let leagueFormat = state.currentSeason?.league_format || "season";
+  let gradingMethod = state.currentSeason?.grading_method || "spread";
+  let sport = (state.currentSeason?.sync_leagues && state.currentSeason.sync_leagues[0]) || "CFB";
 
   function panelRedraw() {
     panel.innerHTML = `
@@ -2493,6 +2620,22 @@ function openStartSeasonPanel(afterSave = render) {
           <input type="text" id="start-season-label" placeholder="${nextYear} Season">
         </div>
         <div class="field">
+          <label>League format</label>
+          <div class="seg-toggle">
+            <div class="seg-toggle-opt">
+              <input type="radio" name="start-season-format" id="start-season-format-season" ${leagueFormat === "season" ? "checked" : ""}>
+              <label for="start-season-format-season">📅 Full Season</label>
+            </div>
+            <div class="seg-toggle-opt">
+              <input type="radio" name="start-season-format" id="start-season-format-playoff" ${leagueFormat === "playoff_bracket" ? "checked" : ""}>
+              <label for="start-season-format-playoff">🏆 Playoff Bracket</label>
+            </div>
+          </div>
+          <div class="hint">${leagueFormat === "playoff_bracket"
+            ? "Turns on the bracket view on the Picks tab, and limits this league to a single sport below instead of syncing both."
+            : "What every league looks like today -- weekly picks, no bracket view, sync one or both sports below."}</div>
+        </div>
+        <div class="field">
           <label>Picks per week</label>
           <div class="seg-toggle">
             <div class="seg-toggle-opt">
@@ -2506,10 +2649,43 @@ function openStartSeasonPanel(afterSave = render) {
           </div>
           <div class="hint">Exactly <input type="number" id="start-season-pick-count" class="inline-num" value="7" min="1" ${pickCountMode === "exact" ? "" : "disabled"}> games each week -- or pick every game on the slate (good for single-elimination playoffs).</div>
         </div>
+        ${leagueFormat === "playoff_bracket" ? `
+        <div class="field">
+          <label>Sport</label>
+          <div class="seg-toggle">
+            <div class="seg-toggle-opt">
+              <input type="radio" name="start-season-sport" id="start-season-sport-cfb" ${sport === "CFB" ? "checked" : ""}>
+              <label for="start-season-sport-cfb">🎓 CFB Playoffs</label>
+            </div>
+            <div class="seg-toggle-opt">
+              <input type="radio" name="start-season-sport" id="start-season-sport-nfl" ${sport === "NFL" ? "checked" : ""}>
+              <label for="start-season-sport-nfl">🏈 NFL Playoffs</label>
+            </div>
+          </div>
+          <div class="hint">A bracket only makes sense for one sport at a time.</div>
+        </div>
+        ` : `
         <div class="field">
           <label>Sync games from</label>
           <div class="check-row"><input type="checkbox" id="start-season-league-nfl" checked><span>🏈 NFL</span></div>
           <div class="check-row"><input type="checkbox" id="start-season-league-cfb" checked><span>🎓 College Football</span></div>
+        </div>
+        `}
+        <div class="field">
+          <label>Grading method</label>
+          <div class="seg-toggle">
+            <div class="seg-toggle-opt">
+              <input type="radio" name="start-season-grading" id="start-season-grading-spread" ${gradingMethod === "spread" ? "checked" : ""}>
+              <label for="start-season-grading-spread">Against the Spread</label>
+            </div>
+            <div class="seg-toggle-opt">
+              <input type="radio" name="start-season-grading" id="start-season-grading-straight" ${gradingMethod === "straight_up" ? "checked" : ""}>
+              <label for="start-season-grading-straight">Straight-Up Winner</label>
+            </div>
+          </div>
+          <div class="hint">${gradingMethod === "straight_up"
+            ? "Just pick who wins -- no spread shown, and a game can be picked before a line even exists."
+            : "Picks are graded against the line, same as a regular pool."}</div>
         </div>
         <div class="field">
           <label>Season length</label>
@@ -2554,6 +2730,12 @@ function openStartSeasonPanel(afterSave = render) {
     panel.querySelector("#start-season-pick-all")?.addEventListener("change", () => { pickCountMode = "all"; panelRedraw(); });
     panel.querySelector("#start-season-len-weeks")?.addEventListener("change", () => { lengthMode = "weeks"; panelRedraw(); });
     panel.querySelector("#start-season-len-date")?.addEventListener("change", () => { lengthMode = "date"; panelRedraw(); });
+    panel.querySelector("#start-season-format-season")?.addEventListener("change", () => { leagueFormat = "season"; panelRedraw(); });
+    panel.querySelector("#start-season-format-playoff")?.addEventListener("change", () => { leagueFormat = "playoff_bracket"; panelRedraw(); });
+    panel.querySelector("#start-season-sport-cfb")?.addEventListener("change", () => { sport = "CFB"; panelRedraw(); });
+    panel.querySelector("#start-season-sport-nfl")?.addEventListener("change", () => { sport = "NFL"; panelRedraw(); });
+    panel.querySelector("#start-season-grading-spread")?.addEventListener("change", () => { gradingMethod = "spread"; panelRedraw(); });
+    panel.querySelector("#start-season-grading-straight")?.addEventListener("change", () => { gradingMethod = "straight_up"; panelRedraw(); });
     panel.querySelector("#start-season-cancel-btn")?.addEventListener("click", () => panel.remove());
     panel.querySelector("#start-season-confirm-btn")?.addEventListener("click", async () => {
       const year = parseInt(panel.querySelector("#start-season-year").value, 10);
@@ -2561,10 +2743,12 @@ function openStartSeasonPanel(afterSave = render) {
       const pickCountExact = parseInt(panel.querySelector("#start-season-pick-count").value, 10);
       const lockOffsetRaw = (panel.querySelector("#start-season-lock-offset").value || "").trim();
       const lockOffset = lockOffsetRaw === "" ? null : parseInt(lockOffsetRaw, 10);
-      const syncLeagues = [
-        panel.querySelector("#start-season-league-nfl").checked ? "NFL" : null,
-        panel.querySelector("#start-season-league-cfb").checked ? "CFB" : null,
-      ].filter(Boolean);
+      const syncLeagues = leagueFormat === "playoff_bracket"
+        ? [sport]
+        : [
+            panel.querySelector("#start-season-league-nfl")?.checked ? "NFL" : null,
+            panel.querySelector("#start-season-league-cfb")?.checked ? "CFB" : null,
+          ].filter(Boolean);
 
       let seasonWeeks;
       if (lengthMode === "weeks") {
@@ -2613,6 +2797,8 @@ function openStartSeasonPanel(afterSave = render) {
           p_sync_leagues: syncLeagues,
           p_season_weeks: seasonWeeks,
           p_default_lock_offset_minutes: lockOffset,
+          p_league_format: leagueFormat,
+          p_grading_method: gradingMethod,
         });
         await refreshCurrentSeason();
         panel.remove();

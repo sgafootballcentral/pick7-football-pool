@@ -311,6 +311,14 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
     myTiebreakerGuess: null, // number | null -- my existing guess, if I've already submitted one
     tiebreakerGuessInput: "",
     tiebreakerSaving: false,
+    // Playoff Bracket leagues only (currentSeason.league_format ===
+    // "playoff_bracket"): "week" (today's view, unchanged) or "bracket"
+    // (the Full Bracket tab). Every other league never reads this.
+    bracketView: "week",
+    // Every game in the season, not just s.week's -- the bracket diagram
+    // needs to show every round at once (synced rounds for real, future
+    // rounds as TBD placeholders), not just whichever week is selected.
+    allSeasonGames: [],
   };
 
   let autoTimer = null;
@@ -477,7 +485,16 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
       </div>`;
     }
 
+    const isBracketLeague = currentSeason?.league_format === "playoff_bracket";
+
     el.innerHTML = `
+      ${isBracketLeague ? `
+      <div class="tabs">
+        <button class="view-tab-btn ${s.bracketView === "week" ? "active" : ""}" data-view="week">\u{1F4C5} By Week</button>
+        <button class="view-tab-btn ${s.bracketView === "bracket" ? "active" : ""}" data-view="bracket">\u{1F3C6} Full Bracket</button>
+      </div>
+      ` : ""}
+      <div id="view-week" style="${isBracketLeague && s.bracketView === "bracket" ? "display:none;" : ""}">
       <div class="week-select-row">
         <label class="hint" style="white-space:nowrap;">Week:</label>
         <select id="week-select">
@@ -547,8 +564,16 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
       `).join("")}
 
       <div class="hint" style="margin-top:14px;">Total games selected: <b>${count} / 7</b></div>
+      </div><!-- /view-week -->
+      ${isBracketLeague ? `<div id="view-bracket" style="${s.bracketView === "bracket" ? "" : "display:none;"}">${bracketDiagramHtml()}</div>` : ""}
     `;
 
+    el.querySelectorAll(".view-tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        s.bracketView = btn.dataset.view;
+        draw();
+      });
+    });
     el.querySelector("#week-select").addEventListener("change", (e) => {
       s.week = Number(e.target.value);
       setSharedWeek(s.week);
@@ -690,6 +715,142 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
     return `${escapeHtml(before)}<mark>${escapeHtml(matchText)}</mark>${escapeHtml(after)}`;
   }
 
+  // 🏆 FULL BRACKET VIEW -- only reachable for a Playoff Bracket
+  // league (currentSeason.league_format === "playoff_bracket"); draw()
+  // only renders the toggle/tab markup that calls these when that's true.
+  // CFB's 12-team shape is a fixed bracket (seeds don't reseed after a
+  // round), so it gets the real connector-line diagram below. NFL reseeds
+  // the Divisional round live based on which Wild Card winners survive --
+  // not a fixed bracket position -- so a fixed-line diagram would show a
+  // matchup that may never happen; NFL gets a simpler round-grouped list
+  // instead (nflBracketFallbackHtml), no fabricated lines.
+  function cfbBnodeInner(g) {
+    const { dateStr, timeStr } = formatKickoff(g.kickoff_time);
+    const favHome = !!g.favorite_team_home;
+    return `
+        <div class="bteam">${escapeHtml(g.favorite_team || "Favorite")}${favHome ? " \u{1F3E0}" : ""}</div>
+        <div class="bteam">${escapeHtml(g.underdog_team || "Underdog")}${!favHome ? " \u{1F3E0}" : ""}</div>
+        <div class="bspread">${escapeHtml(g.spread_value || "")} \u00B7 ${escapeHtml(dateStr)} ${escapeHtml(timeStr)}</div>`;
+  }
+
+  function cfbBracketHtml() {
+    const byWeek = {};
+    for (const g of s.allSeasonGames) (byWeek[g.week_number] ||= []).push(g);
+    for (const wk in byWeek) byWeek[wk].sort(gameSortKey);
+    const slot = (wk, idx) => (byWeek[wk] || [])[idx] || null;
+
+    const r1tops = [13, 103, 193, 283];
+    const r2tops = [13, 103, 193, 283];
+    const r3tops = [58, 238];
+    const r4top = 148;
+
+    const r1 = r1tops.map((top, i) => {
+      const g = slot(1, i);
+      return g
+        ? `<div class="bnode" style="left:0; top:${top}px;">${cfbBnodeInner(g)}</div>`
+        : `<div class="bnode tbd" style="left:0; top:${top}px;">First Round<br>Game ${i + 1} -- TBD</div>`;
+    }).join("");
+
+    const r2 = r2tops.map((top, i) => {
+      const g = slot(2, i);
+      return g
+        ? `<div class="bnode" style="left:210px; top:${top}px;">${cfbBnodeInner(g)}</div>`
+        : `<div class="bnode tbd" style="left:210px; top:${top}px;">Winner, Game ${i + 1}<br>vs. bye seed -- TBD</div>`;
+    }).join("");
+
+    const r3 = r3tops.map((top, i) => {
+      const g = slot(3, i);
+      return g
+        ? `<div class="bnode" style="left:420px; top:${top}px;">${cfbBnodeInner(g)}</div>`
+        : `<div class="bnode tbd" style="left:420px; top:${top}px;">Semifinal ${i + 1} -- TBD</div>`;
+    }).join("");
+
+    const r4g = slot(4, 0);
+    const r4 = r4g
+      ? `<div class="bnode" style="left:630px; top:${r4top}px;">${cfbBnodeInner(r4g)}</div>`
+      : `<div class="bnode tbd" style="left:630px; top:${r4top}px;">National<br>Championship -- TBD</div>`;
+
+    return `
+      <div class="card" style="margin-bottom:14px;">
+        <div class="hint">Real games show up here as each round is synced in -- everything still dashed hasn't been decided yet. Scroll sideways to see the whole bracket.</div>
+      </div>
+      <div class="bracket-scroll">
+        <div class="bracket-diagram" style="margin-top:30px;">
+          <div class="bracket-round-label" style="left:0;">First Round</div>
+          <div class="bracket-round-label" style="left:210px;">Quarterfinals</div>
+          <div class="bracket-round-label" style="left:420px;">Semifinals</div>
+          <div class="bracket-round-label" style="left:630px;">Championship</div>
+
+          ${r1}
+
+          <div class="bline-h" style="left:170px; width:40px; top:44px;"></div>
+          <div class="bline-h" style="left:170px; width:40px; top:134px;"></div>
+          <div class="bline-h" style="left:170px; width:40px; top:224px;"></div>
+          <div class="bline-h" style="left:170px; width:40px; top:314px;"></div>
+
+          ${r2}
+
+          <div class="bline-h" style="left:380px; width:20px; top:44px;"></div>
+          <div class="bline-h" style="left:380px; width:20px; top:134px;"></div>
+          <div class="bline-v" style="left:399px; top:45px; height:90px;"></div>
+          <div class="bline-h" style="left:400px; width:20px; top:89px;"></div>
+
+          <div class="bline-h" style="left:380px; width:20px; top:224px;"></div>
+          <div class="bline-h" style="left:380px; width:20px; top:314px;"></div>
+          <div class="bline-v" style="left:399px; top:225px; height:90px;"></div>
+          <div class="bline-h" style="left:400px; width:20px; top:269px;"></div>
+
+          ${r3}
+
+          <div class="bline-h" style="left:590px; width:20px; top:89px;"></div>
+          <div class="bline-h" style="left:590px; width:20px; top:269px;"></div>
+          <div class="bline-v" style="left:609px; top:90px; height:180px;"></div>
+          <div class="bline-h" style="left:610px; width:20px; top:179px;"></div>
+
+          ${r4}
+        </div>
+      </div>
+    `;
+  }
+
+  function nflBracketFallbackHtml() {
+    const labels = { 1: "Wild Card", 2: "Divisional Round", 3: "Conference Championships", 4: "Super Bowl" };
+    const slotCounts = { 1: 6, 2: 4, 3: 2, 4: 1 };
+    const byWeek = {};
+    for (const g of s.allSeasonGames) (byWeek[g.week_number] ||= []).push(g);
+    for (const wk in byWeek) byWeek[wk].sort(gameSortKey);
+
+    function gameCardHtml(g) {
+      const { dateStr, timeStr } = formatKickoff(g.kickoff_time);
+      const favHome = !!g.favorite_team_home;
+      return `
+        <div class="card" style="margin-bottom:7px;">
+          <div style="font-weight:600;">${escapeHtml(g.favorite_team || "Favorite")}${favHome ? " \u{1F3E0}" : ""} vs ${escapeHtml(g.underdog_team || "Underdog")}${!favHome ? " \u{1F3E0}" : ""}</div>
+          <div class="hint">${escapeHtml(g.spread_value || "")} \u00B7 ${escapeHtml(dateStr)} ${escapeHtml(timeStr)}</div>
+        </div>`;
+    }
+
+    const rounds = [1, 2, 3, 4].map((rd) => {
+      const games = byWeek[rd] || [];
+      const rows = games.length
+        ? games.map(gameCardHtml).join("")
+        : Array.from({ length: slotCounts[rd] }).map(() => `<div class="bracket-tbd-card">TBD</div>`).join("");
+      return `<div class="round-group-label">${labels[rd]}</div>${rows}`;
+    }).join("");
+
+    return `
+      <div class="card" style="margin-bottom:14px;">
+        <div class="hint">NFL re-seeds after every round based on results, not locked bracket slots like CFB's -- so this shows each round's real games once synced, grouped by round, instead of fixed connector lines that could show the wrong matchup.</div>
+      </div>
+      ${rounds}
+    `;
+  }
+
+  function bracketDiagramHtml() {
+    const sport = (currentSeason?.sync_leagues && currentSeason.sync_leagues[0]) || "CFB";
+    return sport === "NFL" ? nflBracketFallbackHtml() : cfbBracketHtml();
+  }
+
   function gameRowHtml(g, s, numbersMap, viewingOtherPlayer, otherPicksByGame) {
     const { timeStr } = formatKickoff(g.kickoff_time);
     const now = new Date();
@@ -804,9 +965,9 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
               <span class="${undCovered ? "covered" : ""}">#${nums.undNum || ""} ${highlightTeamName(undTeam, s.searchQuery)}${undHome ? " \u{1F3E0}" : ""}</span>${undScoreHtml}${undCovered ? " ✅" : ""}
             </div>
             <div class="game-card-meta">
-              <span class="spread">${escapeHtml(lockedLine)}</span>${metaRightHtml}
-              ${spreadIsLocked ? `<div class="spread-locked-badge">🔒 Locked</div>` : ""}
-              ${liveMarketLine ? `<div class="spread-live">Now: ${escapeHtml(liveMarketLine)}</div>` : ""}
+              ${currentSeason?.grading_method === "straight_up" ? "" : `<span class="spread">${escapeHtml(lockedLine)}</span>`}${metaRightHtml}
+              ${currentSeason?.grading_method === "straight_up" ? "" : (spreadIsLocked ? `<div class="spread-locked-badge">🔒 Locked</div>` : "")}
+              ${currentSeason?.grading_method === "straight_up" ? "" : (liveMarketLine ? `<div class="spread-live">Now: ${escapeHtml(liveMarketLine)}</div>` : "")}
             </div>
           </div>
           ${pickRowHtml}
@@ -823,7 +984,7 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
         <h2>\u{1F522} Confirm Your Picks</h2>
         <p class="hint">You are submitting picks for Week ${s.week}. Here's what these numbers resolve to:</p>
         ${s.preview.rows.map((r) => `<div class="card" style="padding:10px 12px; margin-bottom:6px;">
-          <b>#${r.num}</b> ${escapeHtml(r.team)} — ${escapeHtml(r.matchup)} <span class="hint">(${escapeHtml(r.spread)})</span>
+          <b>#${r.num}</b> ${escapeHtml(r.team)} — ${escapeHtml(r.matchup)}${currentSeason?.grading_method === "straight_up" ? "" : ` <span class="hint">(${escapeHtml(r.spread)})</span>`}
         </div>`).join("")}
         <div class="btn-row" style="margin-top:10px;">
           <button class="btn btn-primary" id="apply-numbers-btn">✅ Apply These Picks</button>
@@ -1249,6 +1410,12 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
       if (!stillCurrent()) return;
       s.games = games || [];
       s.selected = {};
+
+      if (currentSeason?.league_format === "playoff_bracket") {
+        const { data: allGames } = await withSeason(supabase.from("games").select("*"));
+        if (!stillCurrent()) return;
+        s.allSeasonGames = allGames || [];
+      }
 
       // One query for everyone's picks this week, same idea as the Streamlit
       // app -- existingPicks (mine) is filtered out of it below, and the

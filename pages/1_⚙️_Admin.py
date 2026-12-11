@@ -2016,6 +2016,11 @@ with tab_grading:
                     except Exception:
                         continue
 
+                # Straight-up leagues (grading_method == "straight_up") ignore the
+                # spread entirely -- whoever scored more just wins. Spread leagues
+                # (the default, "spread") keep today's exact behavior untouched.
+                _week_grading_method = (get_current_season() or {}).get("grading_method", "spread")
+
                 graded_count = 0
                 already_final_count = 0
                 still_pending_count = 0
@@ -2088,7 +2093,10 @@ with tab_grading:
                     fav_score = home_score if fav_is_home else away_score
                     und_score = away_score if fav_is_home else home_score
 
-                    margin = (fav_score + spread_num) - und_score
+                    if _week_grading_method == "straight_up":
+                        margin = fav_score - und_score
+                    else:
+                        margin = (fav_score + spread_num) - und_score
                     winning_team = g.get("favorite_team") if margin > 0 else g.get("underdog_team")
 
                     # Spread the full existing row in, not just the changed fields --
@@ -2116,13 +2124,15 @@ with tab_grading:
                     # Grade each pick against the spread IT actually saw, not necessarily
                     # today's spread_value -- protects anyone who picked before a re-sync.
                     for p in picks_by_game_id.get(g["game_id"], []):
-                        locked_spread_str = (p.get("spread_at_pick") or g.get("spread_value") or "").rsplit(" ", 1)[-1]
-                        try:
-                            locked_spread_num = float(locked_spread_str)
-                        except ValueError:
-                            locked_spread_num = spread_num
-
-                        pick_margin = (fav_score + locked_spread_num) - und_score
+                        if _week_grading_method == "straight_up":
+                            pick_margin = fav_score - und_score
+                        else:
+                            locked_spread_str = (p.get("spread_at_pick") or g.get("spread_value") or "").rsplit(" ", 1)[-1]
+                            try:
+                                locked_spread_num = float(locked_spread_str)
+                            except ValueError:
+                                locked_spread_num = spread_num
+                            pick_margin = (fav_score + locked_spread_num) - und_score
                         pick_winning_team = g.get("favorite_team") if pick_margin > 0 else g.get("underdog_team")
 
                         # picks.margin is signed from THIS PLAYER'S own
@@ -3544,6 +3554,17 @@ with tab_leagues:
         _edit_league_row = supabase.table("leagues").select("tiebreaker_rules, custom_rules_text, rules_pdf_url").eq("id", CURRENT_LEAGUE_ID).maybe_single().execute().data or {}
         _edit_tiebreaker_current = _edit_league_row.get("tiebreaker_rules") or []
 
+        _edit_format_label = st.radio(
+            "League format:", options=["📅 Full Season", "🏆 Playoff Bracket"],
+            index=0 if _edit_season.get("league_format", "season") == "season" else 1,
+            key=f"edit_league_format_{CURRENT_LEAGUE_ID}", horizontal=True,
+        )
+        _edit_league_format = "season" if _edit_format_label == "📅 Full Season" else "playoff_bracket"
+        if _edit_league_format == "playoff_bracket":
+            st.caption("Turns on the bracket view on the Picks tab, and limits this league to a single sport below instead of syncing both.")
+        else:
+            st.caption("What every league looks like today -- weekly picks, no bracket view, sync one or both sports below.")
+
         st.markdown("**Current Season**")
         st.caption("These apply to the season already in progress — changing them doesn't touch past weeks' games or picks.")
 
@@ -3559,8 +3580,29 @@ with tab_leagues:
         )
 
         _edit_sync_current = _edit_season.get("sync_leagues") or ["NFL", "CFB"]
-        _edit_sync_nfl = st.checkbox("🏈 NFL", value="NFL" in _edit_sync_current, key=f"edit_league_sync_nfl_{CURRENT_LEAGUE_ID}")
-        _edit_sync_cfb = st.checkbox("🎓 College Football", value="CFB" in _edit_sync_current, key=f"edit_league_sync_cfb_{CURRENT_LEAGUE_ID}")
+        if _edit_league_format == "playoff_bracket":
+            _edit_sport_label = st.radio(
+                "Sport:", options=["🎓 CFB Playoffs", "🏈 NFL Playoffs"],
+                index=1 if (_edit_sync_current and _edit_sync_current[0] == "NFL") else 0,
+                key=f"edit_league_sport_{CURRENT_LEAGUE_ID}", horizontal=True,
+            )
+            st.caption("A bracket only makes sense for one sport at a time.")
+            _edit_sync_nfl = _edit_sport_label == "🏈 NFL Playoffs"
+            _edit_sync_cfb = not _edit_sync_nfl
+        else:
+            _edit_sync_nfl = st.checkbox("🏈 NFL", value="NFL" in _edit_sync_current, key=f"edit_league_sync_nfl_{CURRENT_LEAGUE_ID}")
+            _edit_sync_cfb = st.checkbox("🎓 College Football", value="CFB" in _edit_sync_current, key=f"edit_league_sync_cfb_{CURRENT_LEAGUE_ID}")
+
+        _edit_grading_label = st.radio(
+            "Grading method:", options=["Against the Spread", "Straight-Up Winner"],
+            index=0 if _edit_season.get("grading_method", "spread") == "spread" else 1,
+            key=f"edit_league_grading_{CURRENT_LEAGUE_ID}", horizontal=True,
+        )
+        _edit_grading_method = "spread" if _edit_grading_label == "Against the Spread" else "straight_up"
+        if _edit_grading_method == "straight_up":
+            st.caption("Just pick who wins -- no spread shown, and a game can be picked before a line even exists.")
+        else:
+            st.caption("Picks are graded against the line, same as a regular pool.")
 
         _edit_lock_offset_val = _edit_season.get("default_lock_offset_minutes")
         _edit_lock_offset_str = st.text_input(
@@ -3736,6 +3778,8 @@ with tab_leagues:
                         "p_payout_pct_1": float(_edit_payout_pct_1),
                         "p_payout_pct_2": float(_edit_payout_pct_2) if _edit_payout_pct_2 is not None else None,
                         "p_payout_pct_3": float(_edit_payout_pct_3) if _edit_payout_pct_3 is not None else None,
+                        "p_league_format": _edit_league_format,
+                        "p_grading_method": _edit_grading_method,
                     }).execute()
                     supabase.rpc("update_league_rules", {
                         "p_league_id": CURRENT_LEAGUE_ID,

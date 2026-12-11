@@ -1744,11 +1744,12 @@ else:
             with c_fav: st.markdown(f"**{fav_label}**{fav_score_text}  \n{status_ticker}", unsafe_allow_html=True)
             with c_und: st.markdown(f"**{und_label}**{und_score_text}", unsafe_allow_html=True)
             with c_spr:
-                st.markdown(f"`{locked_line}`")
-                if spread_is_locked:
-                    st.caption("🔒 Locked")
-                if live_market_line:
-                    st.caption(f"Now: {live_market_line}")
+                if (CURRENT_SEASON or {}).get("grading_method") != "straight_up":
+                    st.markdown(f"`{locked_line}`")
+                    if spread_is_locked:
+                        st.caption("🔒 Locked")
+                    if live_market_line:
+                        st.caption(f"Now: {live_market_line}")
             with c_pck:
                 if viewing_other_player:
                     # Read-only, and only for games that have actually kicked
