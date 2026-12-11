@@ -80,12 +80,14 @@ TIEBREAKER_LABELS = {
     "head_to_head": "🤝 Head-to-Head Record",
     "margin": "📊 Cumulative Spread Margin",
     "score_guess": "🎯 Score-Guess Game",
+    "exact_score_guess": "🔢 Exact Team Scores",
 }
 TIEBREAKER_DESCRIPTIONS = {
     None: "Ties aren't broken by this step — tied players stay tied and share the placement.",
     "head_to_head": "Among the tied players, whoever won more of the games where their picks against each other were different.",
     "margin": "Whoever beat the spread by the most points in total, added up across every graded pick all season.",
     "score_guess": "Whoever's single guess at a designated game's combined final score lands closest, among players still tied.",
+    "exact_score_guess": "Whoever's guess at a designated game's two team scores (not just the total) lands closest overall, among players still tied.",
 }
 TIEBREAKER_NONE_LABEL = "— Don't use —"
 
@@ -100,7 +102,7 @@ def render_tiebreaker_picker(key_prefix, current_rules):
     current_rules = current_rules or []
     chosen = []
     st.caption("Tried in order until the tie breaks. Leave blank for no tiebreaker — tied players will share the placement, same as today.")
-    all_methods = ["head_to_head", "margin", "score_guess"]
+    all_methods = ["head_to_head", "margin", "score_guess", "exact_score_guess"]
     for i in range(3):
         available = [m for m in all_methods if m not in chosen]
         options = [TIEBREAKER_NONE_LABEL] + [TIEBREAKER_LABELS[m] for m in available]
@@ -1642,9 +1644,10 @@ with tab_picks:
         # usually a bowl game or championship -- often isn't known until
         # partway through the season.
         st.caption(
-            "Only used if this league's tiebreaker chain includes the score-guess method (set under the "
-            "Leagues tab). Players guess the combined final score of the game you pick here; closest guess "
-            "wins among players still tied once the season ends."
+            "Only used if this league's tiebreaker chain includes the score-guess or exact-team-scores "
+            "method (set under the Leagues tab). Players guess the final score of the game you pick here "
+            "-- combined, each team's exact score, or both -- and the closest guess wins among players "
+            "still tied once the season ends."
         )
 
         _tb_season_id = get_current_season_id()

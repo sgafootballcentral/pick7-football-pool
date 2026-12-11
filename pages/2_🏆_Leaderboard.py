@@ -79,6 +79,7 @@ TIEBREAKER_SHORT_LABELS = {
     "head_to_head": "Head-to-Head",
     "margin": "Cumulative Margin",
     "score_guess": "Score Guess",
+    "exact_score_guess": "Exact Score Guess",
 }
 
 
@@ -167,6 +168,28 @@ def _tiebreaker_scores(rule, usernames, ctx):
         for u in usernames:
             guess = ctx["guesses_by_username"].get(u)
             result[u] = None if guess is None else -abs(float(guess) - ctx["tb_final_total"])
+        return result
+
+    if rule == "exact_score_guess":
+        # Same spirit as score_guess, but scored against each team's own
+        # final score instead of the combined total: whoever's summed
+        # absolute error across BOTH guesses is smallest wins, among
+        # players still tied. A player who guessed only the combined
+        # total (or didn't guess at all) has no home_guess/away_guess
+        # pair and can't be scored by this method -- same None-sorts-last
+        # handling as score_guess.
+        if ctx["tb_home_score"] is None or ctx["tb_away_score"] is None:
+            return None  # no tiebreaker game configured, or it's not final yet
+        result = {}
+        for u in usernames:
+            g = ctx["exact_guesses_by_username"].get(u)
+            if not g or g.get("home_guess") is None or g.get("away_guess") is None:
+                result[u] = None
+            else:
+                result[u] = -(
+                    abs(float(g["home_guess"]) - ctx["tb_home_score"])
+                    + abs(float(g["away_guess"]) - ctx["tb_away_score"])
+                )
         return result
 
     return None
@@ -342,16 +365,25 @@ try:
             if _tb_rules and _tb_has_ties and season_last_week_complete(get_current_season_id(), _tb_season_weeks):
                 _tb_season_row = supabase.table("seasons").select("tiebreaker_game_id").eq("id", get_current_season_id()).maybe_single().execute().data or {}
                 _tb_final_total = None
+                _tb_home_score = None
+                _tb_away_score = None
                 _tb_guesses_by_username = {}
+                _tb_exact_guesses_by_username = {}
                 if _tb_season_row.get("tiebreaker_game_id"):
                     _tb_game_row = supabase.table("games").select("status, home_score, away_score").eq("id", _tb_season_row["tiebreaker_game_id"]).maybe_single().execute().data
                     if _tb_game_row and _tb_game_row.get("status") == "final" and _tb_game_row.get("home_score") is not None and _tb_game_row.get("away_score") is not None:
-                        _tb_final_total = float(_tb_game_row["home_score"]) + float(_tb_game_row["away_score"])
-                    _tb_guess_rows = supabase.table("tiebreaker_guesses").select("user_id, guess").eq("season_id", get_current_season_id()).execute().data or []
+                        _tb_home_score = float(_tb_game_row["home_score"])
+                        _tb_away_score = float(_tb_game_row["away_score"])
+                        _tb_final_total = _tb_home_score + _tb_away_score
+                    _tb_guess_rows = supabase.table("tiebreaker_guesses").select("user_id, guess, home_guess, away_guess").eq("season_id", get_current_season_id()).execute().data or []
                     _tb_players = get_league_players(CURRENT_LEAGUE_ID)
                     _tb_username_by_id = {p["id"]: p["username"] for p in _tb_players if p.get("id")}
                     _tb_guesses_by_username = {
                         _tb_username_by_id[g["user_id"]]: g["guess"]
+                        for g in _tb_guess_rows if g.get("user_id") in _tb_username_by_id
+                    }
+                    _tb_exact_guesses_by_username = {
+                        _tb_username_by_id[g["user_id"]]: {"home_guess": g.get("home_guess"), "away_guess": g.get("away_guess")}
                         for g in _tb_guess_rows if g.get("user_id") in _tb_username_by_id
                     }
 
@@ -362,7 +394,10 @@ try:
                     "picks": _tb_picks,
                     "games_by_id": _tb_games_by_id,
                     "tb_final_total": _tb_final_total,
+                    "tb_home_score": _tb_home_score,
+                    "tb_away_score": _tb_away_score,
                     "guesses_by_username": _tb_guesses_by_username,
+                    "exact_guesses_by_username": _tb_exact_guesses_by_username,
                 }
 
                 _tb_new_place = {}

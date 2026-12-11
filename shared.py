@@ -257,6 +257,30 @@ def compute_pool_summary(season, players):
     }
 
 
+def derive_home_away_names(game):
+    """Returns (home_team_name, away_team_name) for a games row -- used
+    to label the exact-team-score tiebreaker guess inputs. Prefers
+    favorite_team/underdog_team/favorite_team_home, which are set
+    whenever the game was synced/created with a spread (see the
+    Admin page's game-sync code); falls back to parsing display_text,
+    which is always formatted as "{away} at {home}" for the rare game
+    missing favorite/underdog data. Returns (None, None) if neither is
+    available -- callers should fall back to generic "home team"/"away
+    team" labels in that case."""
+    if not game:
+        return None, None
+    fav = game.get("favorite_team")
+    und = game.get("underdog_team")
+    fav_home = game.get("favorite_team_home")
+    if fav and und and fav_home is not None:
+        return (fav, und) if fav_home else (und, fav)
+    dt = game.get("display_text") or ""
+    if " at " in dt:
+        away, home = dt.split(" at ", 1)
+        return home.strip(), away.strip()
+    return None, None
+
+
 def md_hard_breaks(text):
     """Turns every line break an admin typed into an actually-visible line
     break when rendered through st.write/st.markdown/st.info. Streamlit's

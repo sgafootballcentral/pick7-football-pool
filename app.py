@@ -24,6 +24,7 @@ from shared import (
     get_user_leagues as _shared_get_user_leagues,
     is_league_admin as _shared_is_league_admin,
     md_hard_breaks,
+    derive_home_away_names,
 )
 
 # 1. Connection and Secrets Verification
@@ -779,19 +780,28 @@ except Exception:
 # own upsert call above almost exactly.
 try:
     if CURRENT_SEASON and CURRENT_SEASON.get("tiebreaker_game_id"):
-        _tb_game = supabase.table("games").select("display_text, week_number, kickoff_time").eq("id", CURRENT_SEASON["tiebreaker_game_id"]).maybe_single().execute().data
+        _tb_game = (
+            supabase.table("games")
+            .select("display_text, week_number, kickoff_time, favorite_team, underdog_team, favorite_team_home")
+            .eq("id", CURRENT_SEASON["tiebreaker_game_id"]).maybe_single().execute().data
+        )
         if _tb_game:
+            _tb_home_name, _tb_away_name = derive_home_away_names(_tb_game)
             _tb_deadline_dt = None
             if CURRENT_SEASON.get("tiebreaker_guess_deadline"):
                 _tb_deadline_dt = datetime.fromisoformat(CURRENT_SEASON["tiebreaker_guess_deadline"].replace("Z", "+00:00"))
             _tb_closed = _tb_deadline_dt is not None and datetime.now(timezone.utc) >= _tb_deadline_dt
             _tb_my_guess_row = (
-                supabase.table("tiebreaker_guesses").select("guess")
+                supabase.table("tiebreaker_guesses").select("guess, home_guess, away_guess")
                 .eq("season_id", CURRENT_SEASON_ID).eq("user_id", user.id).maybe_single().execute().data
             )
             with st.container(border=True):
                 st.markdown("**🎯 Season Tiebreaker**")
-                st.caption(f"Week {_tb_game['week_number']}: {_tb_game['display_text']} — guess the combined final score (both teams' points added together).")
+                st.caption(
+                    f"Week {_tb_game['week_number']}: {_tb_game['display_text']} — guess the combined final "
+                    "score, each team's exact final score, or both. Whichever method(s) this league uses "
+                    "decide the tie, but you can fill in either (or both) below."
+                )
                 if _tb_deadline_dt:
                     _tb_deadline_str = _tb_deadline_dt.astimezone(ZoneInfo("America/New_York")).strftime("%a %m/%d %I:%M %p ET").replace(" 0", " ")
                     if _tb_closed:
@@ -800,19 +810,43 @@ try:
                         st.caption(f"⏳ Guesses close {_tb_deadline_str}.")
                 if _tb_closed:
                     if _tb_my_guess_row:
-                        st.caption(f"Your guess: **{_tb_my_guess_row['guess']:g}**")
+                        _tb_parts = []
+                        if _tb_my_guess_row.get("guess") is not None:
+                            _tb_parts.append(f"combined **{_tb_my_guess_row['guess']:g}**")
+                        if _tb_my_guess_row.get("home_guess") is not None and _tb_my_guess_row.get("away_guess") is not None:
+                            _tb_parts.append(
+                                f"{_tb_away_name or 'away team'} **{_tb_my_guess_row['away_guess']:g}**, "
+                                f"{_tb_home_name or 'home team'} **{_tb_my_guess_row['home_guess']:g}**"
+                            )
+                        st.caption("Your guess: " + "; ".join(_tb_parts)) if _tb_parts else st.caption("You didn't submit a guess.")
                     else:
                         st.caption("You didn't submit a guess.")
                 else:
-                    _tb_guess_default = float(_tb_my_guess_row["guess"]) if _tb_my_guess_row else 0.0
+                    _tb_guess_default = float(_tb_my_guess_row["guess"]) if _tb_my_guess_row and _tb_my_guess_row.get("guess") is not None else 0.0
                     _tb_guess_input = st.number_input(
-                        "Your guess (combined final score):", min_value=0.0, step=1.0,
+                        "Combined final score (both teams added together):", min_value=0.0, step=1.0,
                         value=_tb_guess_default, key="tiebreaker_guess_input",
                     )
+                    _tb_away_default = float(_tb_my_guess_row["away_guess"]) if _tb_my_guess_row and _tb_my_guess_row.get("away_guess") is not None else 0.0
+                    _tb_home_default = float(_tb_my_guess_row["home_guess"]) if _tb_my_guess_row and _tb_my_guess_row.get("home_guess") is not None else 0.0
+                    _tb_col_away, _tb_col_home = st.columns(2)
+                    with _tb_col_away:
+                        _tb_away_guess_input = st.number_input(
+                            f"{_tb_away_name or 'Away team'} exact score:", min_value=0.0, step=1.0,
+                            value=_tb_away_default, key="tiebreaker_away_guess_input",
+                        )
+                    with _tb_col_home:
+                        _tb_home_guess_input = st.number_input(
+                            f"{_tb_home_name or 'Home team'} exact score:", min_value=0.0, step=1.0,
+                            value=_tb_home_default, key="tiebreaker_home_guess_input",
+                        )
                     if st.button("Submit Guess", key="submit_tiebreaker_guess"):
                         try:
                             supabase.table("tiebreaker_guesses").upsert({
-                                "season_id": CURRENT_SEASON_ID, "user_id": user.id, "guess": _tb_guess_input,
+                                "season_id": CURRENT_SEASON_ID, "user_id": user.id,
+                                "guess": _tb_guess_input,
+                                "home_guess": _tb_home_guess_input,
+                                "away_guess": _tb_away_guess_input,
                             }, on_conflict="season_id,user_id").execute()
                             st.success("Guess submitted!")
                             st.rerun()
