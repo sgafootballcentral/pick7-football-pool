@@ -278,6 +278,20 @@ _notice_rows = (
     .order("created_at", desc=True).execute().data or []
 )
 
+# Batched (not one query per notice): every prior version of every notice
+# shown above, grouped by notice_id. Each row is a snapshot of the message
+# right before one edit, so ordering by edited_at desc within a notice_id
+# reconstructs its version history newest-prior-version first.
+_edits_by_notice = {}
+if _notice_rows:
+    _edit_rows = (
+        supabase.table("admin_notice_edits").select("notice_id, previous_message, edited_at")
+        .in_("notice_id", [n["id"] for n in _notice_rows])
+        .order("edited_at", desc=True).execute().data or []
+    )
+    for _e in _edit_rows:
+        _edits_by_notice.setdefault(_e["notice_id"], []).append(_e)
+
 if not _notice_rows:
     st.caption("No notices have been posted yet.")
 else:
@@ -287,21 +301,66 @@ else:
         _is_appwide = _n.get("league_id") is None
         _scope = "🌐 App-Wide" if _is_appwide else "🏈 This League"
         _active_tag = "  ·  🟢 Currently posted" if _n.get("active") else ""
-        # Deleting an app-wide notice affects every league, so that's
-        # gated to a global super admin -- same split as who's allowed to
-        # POST one in the first place (Admin.py's App-Wide Notice section
-        # is already super-admin-only). This league's own admin can
-        # delete this league's own notices.
-        _can_delete = (IS_SUPER_ADMIN if _is_appwide else is_admin)
+        # Editing/deleting an app-wide notice affects every league, so
+        # that's gated to a global super admin -- same split as who's
+        # allowed to POST one in the first place (Admin.py's App-Wide
+        # Notice section is already super-admin-only). This league's own
+        # admin can edit/delete this league's own notices.
+        _can_manage = (IS_SUPER_ADMIN if _is_appwide else is_admin)
+        _editing_key = f"editing_notice_{_n['id']}"
         with st.container(border=True):
             st.caption(f"{_scope}  ·  {_dt_str}{_active_tag}")
-            st.markdown(md_hard_breaks(_n["message"]))
-            if _can_delete:
-                if st.button("🗑️ Delete from history", key=f"delete_notice_{_n['id']}"):
-                    st.session_state.pending_notice_delete = {
-                        "id": _n["id"], "scope": _scope, "dt_str": _dt_str, "message": _n["message"],
-                    }
-                    st.rerun()
+            if st.session_state.get(_editing_key):
+                _edit_notice_text = st.text_area(
+                    "Edit message:", value=_n["message"], key=f"edit_notice_text_{_n['id']}", height=100,
+                )
+                col_save_notice, col_cancel_notice = st.columns(2)
+                with col_save_notice:
+                    if st.button("Save", key=f"save_notice_{_n['id']}", type="primary"):
+                        try:
+                            # Snapshot the OLD message before overwriting it, so
+                            # "View edit history" below can show every prior
+                            # version, not just the current one.
+                            supabase.table("admin_notice_edits").insert({
+                                "notice_id": _n["id"], "previous_message": _n["message"], "edited_by": user.id,
+                            }).execute()
+                            supabase.table("admin_notices").update(
+                                {"message": _edit_notice_text.strip()}
+                            ).eq("id", _n["id"]).execute()
+                            st.session_state[_editing_key] = False
+                            st.success("Notice updated.")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Database error: {e}")
+                with col_cancel_notice:
+                    if st.button("Cancel", key=f"cancel_edit_notice_{_n['id']}"):
+                        st.session_state[_editing_key] = False
+                        st.rerun()
+            else:
+                st.markdown(md_hard_breaks(_n["message"]))
+
+                _history = _edits_by_notice.get(_n["id"], [])
+                if _history:
+                    with st.expander(f"🕘 Edit history ({len(_history)})"):
+                        for _h in _history:
+                            _h_dt = datetime.fromisoformat(_h["edited_at"].replace("Z", "+00:00")).astimezone(ZoneInfo("America/New_York"))
+                            _h_dt_str = _h_dt.strftime("%a %m/%d/%Y %I:%M %p ET").replace(" 0", " ")
+                            st.caption(f"Said this until {_h_dt_str}:")
+                            st.markdown(md_hard_breaks(_h["previous_message"]))
+                            st.write("")
+
+                if _can_manage:
+                    col_edit_notice, col_delete_notice = st.columns(2)
+                    with col_edit_notice:
+                        if st.button("✏️ Edit", key=f"toggle_edit_notice_{_n['id']}"):
+                            st.session_state[_editing_key] = True
+                            st.rerun()
+                    with col_delete_notice:
+                        if st.button("🗑️ Delete from history", key=f"delete_notice_{_n['id']}"):
+                            st.session_state.pending_notice_delete = {
+                                "id": _n["id"], "scope": _scope, "dt_str": _dt_str, "message": _n["message"],
+                            }
+                            st.rerun()
 
 if st.session_state.get("pending_notice_delete"):
     confirm_delete_notice(st.session_state.pending_notice_delete)
