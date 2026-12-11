@@ -164,70 +164,72 @@ league_row = (
 )
 season = get_current_season()
 
-# ---------------------------------------------------------------------
-# HOW THIS LEAGUE WORKS -- auto-generated straight from the league's/
-# season's actual settings (Admin page, Edit League), so it can never
-# drift out of sync the way a hand-written summary would. Recomputed
-# fresh every visit, same spirit as compute_pool_summary.
-# ---------------------------------------------------------------------
-st.subheader("🏈 How This League Works")
+# When an admin has written actual League Rules text below, show ONLY
+# that -- showing both this auto-generated summary AND a hand-written
+# one that restates the same settings in prose is confusing, not helpful
+# (reported 2026-12-11). The auto summary still shows on its own for any
+# league that hasn't written custom rules text yet, same as before.
+_has_custom_rules = bool((league_row.get("custom_rules_text") or "").strip())
 
-if not season:
-    st.info("No current season set up for this league yet.")
-else:
-    _pick_mode = season.get("pick_count_mode", "exact")
-    if _pick_mode == "all":
-        st.write("🏈 **Picks:** Everyone picks every game each week.")
+if not _has_custom_rules:
+    st.subheader("🏈 How This League Works")
+
+    if not season:
+        st.info("No current season set up for this league yet.")
     else:
-        st.write(f"🏈 **Picks:** Pick **{season.get('pick_count_exact') or 7}** games against the spread each week.")
+        _pick_mode = season.get("pick_count_mode", "exact")
+        if _pick_mode == "all":
+            st.write("🏈 **Picks:** Everyone picks every game each week.")
+        else:
+            st.write(f"🏈 **Picks:** Pick **{season.get('pick_count_exact') or 7}** games against the spread each week.")
 
-    _sync = season.get("sync_leagues") or ["NFL", "CFB"]
-    _sync_labels = {"NFL": "🏈 NFL", "CFB": "🎓 College Football"}
-    st.write("🎮 **Games from:** " + ", ".join(_sync_labels.get(s, s) for s in _sync))
+        _sync = season.get("sync_leagues") or ["NFL", "CFB"]
+        _sync_labels = {"NFL": "🏈 NFL", "CFB": "🎓 College Football"}
+        st.write("🎮 **Games from:** " + ", ".join(_sync_labels.get(s, s) for s in _sync))
 
-    st.write(f"📅 **Season length:** {season.get('season_weeks') or 16} weeks.")
+        st.write(f"📅 **Season length:** {season.get('season_weeks') or 16} weeks.")
 
-    _lock_offset = season.get("default_lock_offset_minutes")
-    if _lock_offset:
-        st.write(f"🔒 **Picks lock:** {_lock_offset} minutes before kickoff by default (an admin can override this per week).")
-    else:
-        st.write("🔒 **Picks lock:** at kickoff by default (an admin can override this per week).")
+        _lock_offset = season.get("default_lock_offset_minutes")
+        if _lock_offset:
+            st.write(f"🔒 **Picks lock:** {_lock_offset} minutes before kickoff by default (an admin can override this per week).")
+        else:
+            st.write("🔒 **Picks lock:** at kickoff by default (an admin can override this per week).")
 
-    _pool_summary = compute_pool_summary(season, get_league_players(CURRENT_LEAGUE_ID))
-    if _pool_summary:
-        _bits = "  ·  ".join(f"{label} {pct:g}% (${amt:,.2f})" for label, pct, amt in _pool_summary["payouts"])
-        _free_note = (
-            f" ({_pool_summary['free_play_count']} on a free play, not counted)"
-            if _pool_summary["free_play_count"] else ""
-        )
-        st.write(
-            f"💰 **Pool:** ${_pool_summary['buyin']:,.2f} buy-in per player. Right now: "
-            f"**${_pool_summary['collected']:,.2f}** collected ({_pool_summary['paid_count']} of "
-            f"{_pool_summary['total_count']} paid){_free_note} → {_bits}. Full pool if everyone pays: "
-            f"${_pool_summary['target']:,.2f}."
-        )
-    else:
-        st.write("💰 **Pool:** This league isn't tracking a pool/payout.")
+        _pool_summary = compute_pool_summary(season, get_league_players(CURRENT_LEAGUE_ID))
+        if _pool_summary:
+            _bits = "  ·  ".join(f"{label} {pct:g}% (${amt:,.2f})" for label, pct, amt in _pool_summary["payouts"])
+            _free_note = (
+                f" ({_pool_summary['free_play_count']} on a free play, not counted)"
+                if _pool_summary["free_play_count"] else ""
+            )
+            st.write(
+                f"💰 **Pool:** ${_pool_summary['buyin']:,.2f} buy-in per player. Right now: "
+                f"**${_pool_summary['collected']:,.2f}** collected ({_pool_summary['paid_count']} of "
+                f"{_pool_summary['total_count']} paid){_free_note} → {_bits}. Full pool if everyone pays: "
+                f"${_pool_summary['target']:,.2f}."
+            )
+        else:
+            st.write("💰 **Pool:** This league isn't tracking a pool/payout.")
 
-    _tb_rules = league_row.get("tiebreaker_rules") or []
-    if not _tb_rules:
-        st.write("🏆 **Tiebreaker:** None set -- players tied in the final standings share the placement.")
-    else:
-        st.write("🏆 **Tiebreaker (season-end), tried in this order until a tie breaks:**")
-        _tb_configured_rows = (
-            supabase.table("season_tiebreaker_games")
-            .select("method, games(display_text, week_number)")
-            .eq("season_id", get_current_season_id()).execute().data or []
-        )
-        _tb_game_by_method = {r["method"]: r.get("games") for r in _tb_configured_rows if r.get("games")}
-        for _i, _method in enumerate(_tb_rules):
-            _label = TIEBREAKER_LABELS.get(_method, _method)
-            _desc = TIEBREAKER_DESCRIPTIONS.get(_method, "")
-            _game_note = ""
-            _tb_game = _tb_game_by_method.get(_method)
-            if _tb_game:
-                _game_note = f" (keyed to Week {_tb_game['week_number']}: {_tb_game['display_text']})"
-            st.write(f"{_i + 1}. **{_label}**{_game_note} — {_desc}")
+        _tb_rules = league_row.get("tiebreaker_rules") or []
+        if not _tb_rules:
+            st.write("🏆 **Tiebreaker:** None set -- players tied in the final standings share the placement.")
+        else:
+            st.write("🏆 **Tiebreaker (season-end), tried in this order until a tie breaks:**")
+            _tb_configured_rows = (
+                supabase.table("season_tiebreaker_games")
+                .select("method, games(display_text, week_number)")
+                .eq("season_id", get_current_season_id()).execute().data or []
+            )
+            _tb_game_by_method = {r["method"]: r.get("games") for r in _tb_configured_rows if r.get("games")}
+            for _i, _method in enumerate(_tb_rules):
+                _label = TIEBREAKER_LABELS.get(_method, _method)
+                _desc = TIEBREAKER_DESCRIPTIONS.get(_method, "")
+                _game_note = ""
+                _tb_game = _tb_game_by_method.get(_method)
+                if _tb_game:
+                    _game_note = f" (keyed to Week {_tb_game['week_number']}: {_tb_game['display_text']})"
+                st.write(f"{_i + 1}. **{_label}**{_game_note} — {_desc}")
 
 st.write("---")
 

@@ -288,13 +288,17 @@ export function renderRulesNotices(el, { supabase, user, isAdmin, isSuperAdmin, 
       return;
     }
 
+    const hasCustomRules = !!((s.leagueRow && s.leagueRow.custom_rules_text) || "").trim();
+
     el.innerHTML = `
       <h2>\u{1F4DC} Rules & Notices</h2>
       <p class="hint">How ${escapeHtml(currentLeague?.name || "this league")} works, plus a running history of every notice that's gone out.</p>
       ${s.error ? `<div class="error-msg">${escapeHtml(s.error)}</div>` : ""}
 
-      <h3 style="margin-top:4px;">\u{1F3C8} How This League Works</h3>
-      <div class="card">${howLeagueWorksHtml()}</div>
+      ${hasCustomRules ? "" : `
+        <h3 style="margin-top:4px;">\u{1F3C8} How This League Works</h3>
+        <div class="card">${howLeagueWorksHtml()}</div>
+      `}
 
       <h3>\u{1F4CB} League Rules</h3>
       <div class="card">${rulesSectionHtml()}</div>
