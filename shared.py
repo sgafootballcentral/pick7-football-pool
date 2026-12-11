@@ -260,6 +260,28 @@ def compute_pool_summary(season, players):
     }
 
 
+# Tiebreaker chain: leagues.tiebreaker_rules is an ordered list of up to 3
+# methods, tried in order until a tie breaks; an empty list means "no
+# tiebreaker" -- tied players share a place, exactly today's behavior.
+# Single source of truth shared by the Admin page's Create/Edit League
+# forms AND the Rules & Notices page's auto-generated "how this league
+# works" summary, so they can never drift apart on labels/descriptions.
+TIEBREAKER_LABELS = {
+    "head_to_head": "🤝 Head-to-Head Record",
+    "margin": "📊 Cumulative Spread Margin",
+    "score_guess": "🎯 Score-Guess Game",
+    "exact_score_guess": "🔢 Exact Team Scores",
+}
+TIEBREAKER_DESCRIPTIONS = {
+    None: "Ties aren't broken by this step — tied players stay tied and share the placement.",
+    "head_to_head": "Among the tied players, whoever won more of the games where their picks against each other were different.",
+    "margin": "Whoever beat the spread by the most points in total, added up across every graded pick all season.",
+    "score_guess": "Whoever's single guess at a designated game's combined final score lands closest, among players still tied.",
+    "exact_score_guess": "Whoever's guess at a designated game's two team scores (not just the total) lands closest overall, among players still tied.",
+}
+TIEBREAKER_NONE_LABEL = "— Don't use —"
+
+
 def derive_home_away_names(game):
     """Returns (home_team_name, away_team_name) for a games row -- used
     to label the exact-team-score tiebreaker guess inputs. Prefers

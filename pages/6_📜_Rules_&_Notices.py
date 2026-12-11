@@ -1,0 +1,247 @@
+import streamlit as st
+import functools
+from supabase import create_client, Client
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+# pages/*.py scripts don't reliably get the repo root on sys.path the way
+# the main app.py entrypoint does (see pages/1_Admin.py for the production
+# issue this works around) -- add it explicitly so the sibling shared.py
+# module is always importable regardless of how/where Streamlit executes
+# this page.
+import os
+import sys
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+from shared import (
+    remember_session_in_browser, forget_session_in_browser,
+    get_current_season as _shared_get_current_season,
+    get_current_season_id as _shared_get_current_season_id,
+    get_user_leagues as _shared_get_user_leagues,
+    is_league_admin as _shared_is_league_admin,
+    get_league_players as _shared_get_league_players,
+    compute_pool_summary,
+    derive_home_away_names,
+    md_hard_breaks,
+    TIEBREAKER_LABELS,
+    TIEBREAKER_DESCRIPTIONS,
+)
+
+SUPABASE_URL = st.secrets.get("SUPABASE_URL")
+SUPABASE_KEY = st.secrets.get("SUPABASE_KEY")
+
+if not SUPABASE_URL or not SUPABASE_KEY:
+    st.error("Missing critical Supabase connection variables in Streamlit Secrets.")
+    st.stop()
+
+supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
+
+
+# lru_cache here is safe specifically because Streamlit redefines this
+# function (a fresh, empty cache) on every single script rerun -- see
+# get_current_season's own docstring in shared.py for why that would be
+# unsafe across reruns.
+@functools.lru_cache(maxsize=None)
+def get_current_season():
+    return _shared_get_current_season(supabase, CURRENT_LEAGUE_ID)
+
+
+@functools.lru_cache(maxsize=None)
+def get_current_season_id():
+    return _shared_get_current_season_id(supabase, CURRENT_LEAGUE_ID)
+
+
+def get_user_leagues(uid):
+    return _shared_get_user_leagues(supabase, uid)
+
+
+def is_league_admin(league_id, uid):
+    return _shared_is_league_admin(supabase, league_id, uid)
+
+
+def get_league_players(league_id):
+    return _shared_get_league_players(supabase, league_id)
+
+
+# Same "remember me" browser storage keys/helpers as every other page --
+# see app.py for the full explanation.
+
+if "user" not in st.session_state or not st.session_state.user:
+    st.warning("Please log in on the home page first.")
+    st.stop()
+
+if st.session_state.get("access_token"):
+    try:
+        supabase.auth.set_session(st.session_state.access_token, st.session_state.refresh_token)
+    except Exception:
+        # Same fix as every other page: try one explicit refresh before
+        # treating a set_session() failure as a genuine logout.
+        try:
+            refreshed = supabase.auth.refresh_session(st.session_state.refresh_token)
+            st.session_state.access_token = refreshed.session.access_token
+            st.session_state.refresh_token = refreshed.session.refresh_token
+            remember_session_in_browser(refreshed.session.access_token, refreshed.session.refresh_token)
+        except Exception:
+            st.session_state.user = None
+            st.session_state.access_token = None
+            st.session_state.refresh_token = None
+            forget_session_in_browser()
+            st.session_state["_just_logged_out"] = True
+            st.warning("Your session expired -- please log in again on the home page.")
+            st.stop()
+
+user = st.session_state.user
+
+CURRENT_LEAGUE_ID = None
+_rn_user_leagues = get_user_leagues(user.id)
+if not _rn_user_leagues:
+    st.warning("You're not part of a league yet. Join one from the home page first.")
+    st.stop()
+if len(_rn_user_leagues) == 1:
+    _rn_current_league = _rn_user_leagues[0]
+else:
+    _rn_remembered_id = st.session_state.get("current_league_id")
+    _rn_idx = next((i for i, l in enumerate(_rn_user_leagues) if l["id"] == _rn_remembered_id), 0)
+    _rn_current_league = st.sidebar.selectbox(
+        "League", options=_rn_user_leagues, index=_rn_idx,
+        format_func=lambda l: l["name"], key="rn_league_selector",
+    )
+st.session_state["current_league_id"] = _rn_current_league["id"]
+CURRENT_LEAGUE_ID = _rn_current_league["id"]
+
+is_admin = is_league_admin(CURRENT_LEAGUE_ID, user.id)
+
+st.title("📜 Rules & Notices")
+st.caption(f"How {_rn_current_league['name']} works, plus a running history of every notice that's gone out.")
+
+league_row = (
+    supabase.table("leagues").select("name, tiebreaker_rules, custom_rules_text")
+    .eq("id", CURRENT_LEAGUE_ID).maybe_single().execute().data or {}
+)
+season = get_current_season()
+
+# ---------------------------------------------------------------------
+# HOW THIS LEAGUE WORKS -- auto-generated straight from the league's/
+# season's actual settings (Admin page, Edit League), so it can never
+# drift out of sync the way a hand-written summary would. Recomputed
+# fresh every visit, same spirit as compute_pool_summary.
+# ---------------------------------------------------------------------
+st.subheader("🏈 How This League Works")
+
+if not season:
+    st.info("No current season set up for this league yet.")
+else:
+    _pick_mode = season.get("pick_count_mode", "exact")
+    if _pick_mode == "all":
+        st.write("🏈 **Picks:** Everyone picks every game each week.")
+    else:
+        st.write(f"🏈 **Picks:** Pick **{season.get('pick_count_exact') or 7}** games against the spread each week.")
+
+    _sync = season.get("sync_leagues") or ["NFL", "CFB"]
+    _sync_labels = {"NFL": "🏈 NFL", "CFB": "🎓 College Football"}
+    st.write("🎮 **Games from:** " + ", ".join(_sync_labels.get(s, s) for s in _sync))
+
+    st.write(f"📅 **Season length:** {season.get('season_weeks') or 16} weeks.")
+
+    _lock_offset = season.get("default_lock_offset_minutes")
+    if _lock_offset:
+        st.write(f"🔒 **Picks lock:** {_lock_offset} minutes before kickoff by default (an admin can override this per week).")
+    else:
+        st.write("🔒 **Picks lock:** at kickoff by default (an admin can override this per week).")
+
+    _pool_summary = compute_pool_summary(season, get_league_players(CURRENT_LEAGUE_ID))
+    if _pool_summary:
+        _bits = "  ·  ".join(f"{label} {pct:g}% (${amt:,.2f})" for label, pct, amt in _pool_summary["payouts"])
+        _free_note = (
+            f" ({_pool_summary['free_play_count']} on a free play, not counted)"
+            if _pool_summary["free_play_count"] else ""
+        )
+        st.write(
+            f"💰 **Pool:** ${_pool_summary['buyin']:,.2f} buy-in per player. Right now: "
+            f"**${_pool_summary['collected']:,.2f}** collected ({_pool_summary['paid_count']} of "
+            f"{_pool_summary['total_count']} paid){_free_note} → {_bits}. Full pool if everyone pays: "
+            f"${_pool_summary['target']:,.2f}."
+        )
+    else:
+        st.write("💰 **Pool:** This league isn't tracking a pool/payout.")
+
+    _tb_rules = league_row.get("tiebreaker_rules") or []
+    if not _tb_rules:
+        st.write("🏆 **Tiebreaker:** None set -- players tied in the final standings share the placement.")
+    else:
+        st.write("🏆 **Tiebreaker (season-end), tried in this order until a tie breaks:**")
+        _tb_configured_rows = (
+            supabase.table("season_tiebreaker_games")
+            .select("method, games(display_text, week_number)")
+            .eq("season_id", get_current_season_id()).execute().data or []
+        )
+        _tb_game_by_method = {r["method"]: r.get("games") for r in _tb_configured_rows if r.get("games")}
+        for _i, _method in enumerate(_tb_rules):
+            _label = TIEBREAKER_LABELS.get(_method, _method)
+            _desc = TIEBREAKER_DESCRIPTIONS.get(_method, "")
+            _game_note = ""
+            _tb_game = _tb_game_by_method.get(_method)
+            if _tb_game:
+                _game_note = f" (keyed to Week {_tb_game['week_number']}: {_tb_game['display_text']})"
+            st.write(f"{_i + 1}. **{_label}**{_game_note} — {_desc}")
+
+st.write("---")
+
+# ---------------------------------------------------------------------
+# LEAGUE RULES -- free-form text an admin writes (Admin page, Edit
+# League, or directly below), for anything the auto-generated settings
+# summary above doesn't already cover (conduct, payment deadlines, etc).
+# ---------------------------------------------------------------------
+st.subheader("📋 League Rules")
+
+_custom_rules = league_row.get("custom_rules_text") or ""
+if _custom_rules.strip():
+    st.markdown(md_hard_breaks(_custom_rules))
+else:
+    st.caption("No additional rules posted for this league yet.")
+
+if is_admin:
+    with st.expander("✏️ Edit League Rules"):
+        _rules_edit_input = st.text_area(
+            "Rules text:", value=_custom_rules, key=f"rn_edit_rules_{CURRENT_LEAGUE_ID}", height=150,
+        )
+        if st.button("Save Rules", key="rn_save_rules_btn"):
+            try:
+                supabase.rpc("update_league_rules", {
+                    "p_league_id": CURRENT_LEAGUE_ID,
+                    "p_custom_rules_text": _rules_edit_input.strip() or None,
+                }).execute()
+                st.success("Rules saved.")
+                st.rerun()
+            except Exception as e:
+                st.error(f"Database error: {e}")
+
+st.write("---")
+
+# ---------------------------------------------------------------------
+# PAST NOTICES -- every notice ever posted for this league, plus every
+# app-wide one, most recent first, regardless of whether it's still the
+# "active" one. admin_notices rows are never deleted when replaced
+# (just flipped to active=false -- see Admin.py's Post Notice buttons),
+# so this is a complete history for free.
+# ---------------------------------------------------------------------
+st.subheader("📢 Past Notices")
+
+_notice_rows = (
+    supabase.table("admin_notices").select("id, league_id, message, active, created_at")
+    .or_(f"league_id.is.null,league_id.eq.{CURRENT_LEAGUE_ID}")
+    .order("created_at", desc=True).execute().data or []
+)
+
+if not _notice_rows:
+    st.caption("No notices have been posted yet.")
+else:
+    for _n in _notice_rows:
+        _dt = datetime.fromisoformat(_n["created_at"].replace("Z", "+00:00")).astimezone(ZoneInfo("America/New_York"))
+        _dt_str = _dt.strftime("%a %m/%d/%Y %I:%M %p ET").replace(" 0", " ")
+        _scope = "🌐 App-Wide" if _n.get("league_id") is None else "🏈 This League"
+        _active_tag = "  ·  🟢 Currently posted" if _n.get("active") else ""
+        with st.container(border=True):
+            st.caption(f"{_scope}  ·  {_dt_str}{_active_tag}")
+            st.markdown(md_hard_breaks(_n["message"]))

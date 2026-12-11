@@ -33,6 +33,7 @@ from shared import (
     fetch_all_rows as _shared_fetch_all_rows,
     compute_pool_summary,
     md_hard_breaks,
+    TIEBREAKER_LABELS, TIEBREAKER_DESCRIPTIONS, TIEBREAKER_NONE_LABEL,
 )
 from openpyxl import Workbook
 from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
@@ -74,22 +75,8 @@ def get_current_season_id():
 # Tiebreaker chain: leagues.tiebreaker_rules is an ordered list of up to 3
 # methods, tried in order until a tie breaks; an empty list means "no
 # tiebreaker" -- tied players share a place, exactly today's behavior.
-# Shared between Create League and Edit League so the two forms can never
-# drift apart on labels/descriptions.
-TIEBREAKER_LABELS = {
-    "head_to_head": "🤝 Head-to-Head Record",
-    "margin": "📊 Cumulative Spread Margin",
-    "score_guess": "🎯 Score-Guess Game",
-    "exact_score_guess": "🔢 Exact Team Scores",
-}
-TIEBREAKER_DESCRIPTIONS = {
-    None: "Ties aren't broken by this step — tied players stay tied and share the placement.",
-    "head_to_head": "Among the tied players, whoever won more of the games where their picks against each other were different.",
-    "margin": "Whoever beat the spread by the most points in total, added up across every graded pick all season.",
-    "score_guess": "Whoever's single guess at a designated game's combined final score lands closest, among players still tied.",
-    "exact_score_guess": "Whoever's guess at a designated game's two team scores (not just the total) lands closest overall, among players still tied.",
-}
-TIEBREAKER_NONE_LABEL = "— Don't use —"
+# TIEBREAKER_LABELS/DESCRIPTIONS/NONE_LABEL now live in shared.py (single
+# source of truth also used by the Rules & Notices page) -- imported above.
 
 
 def render_tiebreaker_picker(key_prefix, current_rules):
@@ -3552,7 +3539,7 @@ with tab_leagues:
         st.error("No current season for this league.")
     else:
         _edit_name = st.text_input("League name:", value=CURRENT_LEAGUE["name"], key=f"edit_league_name_{CURRENT_LEAGUE_ID}")
-        _edit_league_row = supabase.table("leagues").select("tiebreaker_rules").eq("id", CURRENT_LEAGUE_ID).maybe_single().execute().data or {}
+        _edit_league_row = supabase.table("leagues").select("tiebreaker_rules, custom_rules_text").eq("id", CURRENT_LEAGUE_ID).maybe_single().execute().data or {}
         _edit_tiebreaker_current = _edit_league_row.get("tiebreaker_rules") or []
 
         st.markdown("**Current Season**")
@@ -3698,6 +3685,18 @@ with tab_leagues:
         )
         _edit_tiebreaker_rules = render_tiebreaker_picker(f"edit_league_{CURRENT_LEAGUE_ID}", _edit_tiebreaker_current)
 
+        st.markdown("**📜 League Rules**")
+        st.caption(
+            "Free-form house rules shown on the Rules & Notices page, alongside an "
+            "auto-generated summary of this league's actual settings (pick format, payout, "
+            "tiebreaker, etc.) -- this is just for anything those settings don't already say, "
+            "like conduct or payment-deadline rules."
+        )
+        _edit_custom_rules_text = st.text_area(
+            "Rules text (optional):", value=_edit_league_row.get("custom_rules_text") or "",
+            key=f"edit_league_custom_rules_{CURRENT_LEAGUE_ID}", height=150,
+        )
+
         if st.button("Save Changes", key="save_league_settings_btn"):
             _lock_offset_str_stripped = _edit_lock_offset_str.strip()
             _edit_lock_offset_minutes = None
@@ -3733,6 +3732,10 @@ with tab_leagues:
                         "p_payout_pct_2": float(_edit_payout_pct_2) if _edit_payout_pct_2 is not None else None,
                         "p_payout_pct_3": float(_edit_payout_pct_3) if _edit_payout_pct_3 is not None else None,
                     }).execute()
+                    supabase.rpc("update_league_rules", {
+                        "p_league_id": CURRENT_LEAGUE_ID,
+                        "p_custom_rules_text": _edit_custom_rules_text.strip() or None,
+                    }).execute()
                     st.success("League settings saved!")
                     st.rerun()
                 except Exception as e:
@@ -3758,15 +3761,26 @@ with tab_leagues:
             new_league_name = st.text_input("League name:", key="new_league_name", placeholder="e.g. Downtown Dynasty")
             st.markdown("**🏆 Tiebreaker (season-end)**")
             _new_league_tiebreaker_rules = render_tiebreaker_picker("new_league", [])
+            st.markdown("**📜 League Rules (optional)**")
+            _new_league_rules_text = st.text_area(
+                "Shown on the Rules & Notices page -- can also be added/edited later from Edit League.",
+                key="new_league_rules_text", height=100,
+            )
             if st.button("Create League", key="create_league_btn"):
                 if not new_league_name.strip():
                     st.error("Enter a league name.")
                 else:
                     try:
-                        supabase.rpc("create_league", {
+                        _new_league_resp = supabase.rpc("create_league", {
                             "p_name": new_league_name.strip(),
                             "p_tiebreaker_rules": _new_league_tiebreaker_rules,
                         }).execute()
+                        _new_league_id = _new_league_resp.data
+                        if _new_league_id and _new_league_rules_text.strip():
+                            supabase.rpc("update_league_rules", {
+                                "p_league_id": _new_league_id,
+                                "p_custom_rules_text": _new_league_rules_text.strip(),
+                            }).execute()
                         st.success(f"Created **{new_league_name.strip()}**! Switch to it above to set up its first season.")
                         st.rerun()
                     except Exception as e:
