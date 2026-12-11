@@ -588,6 +588,14 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
       s.autoRefresh = e.target.checked;
       setupAutoRefresh();
     });
+    // Bracket view's own copy of the sticky-bar (see bracketStickyBarHtml) --
+    // only present in the DOM for a playoff_bracket league, hence the "?.".
+    el.querySelector("#bracket-lock-btn")?.addEventListener("click", onLockIn);
+    el.querySelector("#bracket-refresh-btn")?.addEventListener("click", () => loadScoresOnly());
+    el.querySelector("#bracket-auto-refresh-toggle")?.addEventListener("change", (e) => {
+      s.autoRefresh = e.target.checked;
+      setupAutoRefresh();
+    });
     el.querySelector("#view-scope-select").addEventListener("change", (e) => {
       s.viewScope = e.target.value;
       draw();
@@ -639,7 +647,11 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
     el.querySelectorAll("[data-open-gamecard]").forEach((headerEl) => {
       headerEl.addEventListener("click", () => {
         const gid = headerEl.dataset.openGamecard;
-        const g = s.games.find((game) => game.game_id === gid);
+        // Falls back to allSeasonGames for a bracket-originated tap on a
+        // game outside the currently-selected week -- s.games only holds
+        // that one week's slate, while allSeasonGames spans the whole
+        // season (populated for playoff_bracket leagues only).
+        const g = s.games.find((game) => game.game_id === gid) || s.allSeasonGames.find((game) => game.game_id === gid);
         if (g) openGameDetailModal(g, s.scores[gid]);
       });
     });
@@ -727,10 +739,61 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
   function cfbBnodeInner(g) {
     const { dateStr, timeStr } = formatKickoff(g.kickoff_time);
     const favHome = !!g.favorite_team_home;
-    return `
-        <div class="bteam">${escapeHtml(g.favorite_team || "Favorite")}${favHome ? " \u{1F3E0}" : ""}</div>
-        <div class="bteam">${escapeHtml(g.underdog_team || "Underdog")}${!favHome ? " \u{1F3E0}" : ""}</div>
-        <div class="bspread">${escapeHtml(g.spread_value || "")} \u00B7 ${escapeHtml(dateStr)} ${escapeHtml(timeStr)}</div>`;
+    const favTeam = g.favorite_team || "Favorite";
+    const undTeam = g.underdog_team || "Underdog";
+    const teamsHtml = `
+        <div class="bteam">${escapeHtml(favTeam)}${favHome ? " \u{1F3E0}" : ""}</div>
+        <div class="bteam">${escapeHtml(undTeam)}${!favHome ? " \u{1F3E0}" : ""}</div>`;
+    // Tapping this line opens the same ESPN-gamecast-style popup the By
+    // Week view uses -- see the broadened [data-open-gamecard] handler in
+    // draw(), which also checks allSeasonGames for a bracket game outside
+    // the currently-selected week.
+    const spreadHtml = `<div class="bspread game-card-clickable" data-open-gamecard="${escapeHtml(g.game_id)}" title="Tap to see game detail">${escapeHtml(g.spread_value || "")} \u00B7 ${escapeHtml(dateStr)} ${escapeHtml(timeStr)}</div>`;
+
+    const isLocked = new Date() >= new Date(g.kickoff_time);
+    if (isLocked) {
+      return `${teamsHtml}${spreadHtml}${lockedPickHtml(s.selected[g.game_id], s.pickResults[g.game_id])}`;
+    }
+
+    // Picks are submitted as a batch tagged with the single currently-
+    // selected week (see submitPicks -- every row goes in with
+    // week_number: s.week), so a bracket game belonging to any OTHER week
+    // can't safely be made pickable from here: it would get saved under
+    // the wrong week_number. In practice this never actually restricts
+    // anything -- the next round isn't synced in (and so isn't a real game
+    // yet, shown as TBD) until this one has already kicked off (handled
+    // above) -- but it's a real guard against a pick ending up mistagged.
+    if (g.week_number !== s.week) {
+      return `${teamsHtml}${spreadHtml}<div class="pick-locked">Switch to Week ${g.week_number} above to pick</div>`;
+    }
+
+    const selectedTeam = s.selected[g.game_id];
+    const isEmpty = !selectedTeam;
+    const capReached = Object.keys(s.selected).length >= requiredPickCount();
+    const disable = capReached && isEmpty;
+    // Distinct name/id ("bpick..." not "pick...") from the By Week view's
+    // radios for this same game -- both views are always in the DOM at
+    // once (just one hidden via display:none), and native radio groups are
+    // scoped by `name` across the whole document regardless of
+    // visibility, so sharing a name would silently un-check the other
+    // view's selection. The shared data-pick-game/value attributes are
+    // what the existing [data-pick-game] handler keys off of, so both
+    // groups still write to the same s.selected[gameId] -- draw() rebuilds
+    // both views from that same shared state on every change.
+    const pickHtml = `
+      <div class="pick-seg vertical">
+        <div class="pick-seg-btn">
+          <input type="radio" id="bpickfav_${g.game_id}" name="bpick_${g.game_id}" data-pick-game="${g.game_id}" value="${escapeHtml(favTeam)}"
+            ${selectedTeam === favTeam ? "checked" : ""} ${disable && selectedTeam !== favTeam ? "disabled" : ""}>
+          <label for="bpickfav_${g.game_id}">${escapeHtml(favTeam)}</label>
+        </div>
+        <div class="pick-seg-btn">
+          <input type="radio" id="bpickund_${g.game_id}" name="bpick_${g.game_id}" data-pick-game="${g.game_id}" value="${escapeHtml(undTeam)}"
+            ${selectedTeam === undTeam ? "checked" : ""} ${disable && selectedTeam !== undTeam ? "disabled" : ""}>
+          <label for="bpickund_${g.game_id}">${escapeHtml(undTeam)}</label>
+        </div>
+      </div>`;
+    return `${teamsHtml}${spreadHtml}${pickHtml}`;
   }
 
   function cfbBracketHtml() {
@@ -823,10 +886,42 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
     function gameCardHtml(g) {
       const { dateStr, timeStr } = formatKickoff(g.kickoff_time);
       const favHome = !!g.favorite_team_home;
+      const favTeam = g.favorite_team || "Favorite";
+      const undTeam = g.underdog_team || "Underdog";
+      const isLocked = new Date() >= new Date(g.kickoff_time);
+      const selectedTeam = s.selected[g.game_id];
+      const isEmpty = !selectedTeam;
+      const capReached = Object.keys(s.selected).length >= requiredPickCount();
+      const disable = capReached && isEmpty;
+
+      let pickHtml;
+      if (isLocked) {
+        pickHtml = lockedPickHtml(selectedTeam, s.pickResults[g.game_id]);
+      } else if (g.week_number !== s.week) {
+        // See the matching comment in cfbBnodeInner -- keeps a pick from
+        // ever being submitted tagged with the wrong week_number.
+        pickHtml = `<div class="pick-locked">Switch to Week ${g.week_number} above to pick</div>`;
+      } else {
+        pickHtml = `
+          <div class="pick-seg">
+            <div class="pick-seg-btn">
+              <input type="radio" id="bpickfav_${g.game_id}" name="bpick_${g.game_id}" data-pick-game="${g.game_id}" value="${escapeHtml(favTeam)}"
+                ${selectedTeam === favTeam ? "checked" : ""} ${disable && selectedTeam !== favTeam ? "disabled" : ""}>
+              <label for="bpickfav_${g.game_id}">${escapeHtml(favTeam)}</label>
+            </div>
+            <div class="pick-seg-btn">
+              <input type="radio" id="bpickund_${g.game_id}" name="bpick_${g.game_id}" data-pick-game="${g.game_id}" value="${escapeHtml(undTeam)}"
+                ${selectedTeam === undTeam ? "checked" : ""} ${disable && selectedTeam !== undTeam ? "disabled" : ""}>
+              <label for="bpickund_${g.game_id}">${escapeHtml(undTeam)}</label>
+            </div>
+          </div>`;
+      }
+
       return `
         <div class="card" style="margin-bottom:7px;">
-          <div style="font-weight:600;">${escapeHtml(g.favorite_team || "Favorite")}${favHome ? " \u{1F3E0}" : ""} vs ${escapeHtml(g.underdog_team || "Underdog")}${!favHome ? " \u{1F3E0}" : ""}</div>
-          <div class="hint">${escapeHtml(g.spread_value || "")} \u00B7 ${escapeHtml(dateStr)} ${escapeHtml(timeStr)}</div>
+          <div class="game-card-clickable" data-open-gamecard="${escapeHtml(g.game_id)}" title="Tap to see game detail" style="font-weight:600;">${escapeHtml(favTeam)}${favHome ? " \u{1F3E0}" : ""} vs ${escapeHtml(undTeam)}${!favHome ? " \u{1F3E0}" : ""}</div>
+          <div class="hint" style="margin-bottom:8px;">${escapeHtml(g.spread_value || "")} \u00B7 ${escapeHtml(dateStr)} ${escapeHtml(timeStr)}</div>
+          ${pickHtml}
         </div>`;
     }
 
@@ -846,9 +941,35 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
     `;
   }
 
+  // Distinct ids from the By Week view's sticky-bar (#lock-btn/#refresh-btn/
+  // #auto-refresh-toggle) -- #view-week and #view-bracket are both always
+  // in the DOM at once (just one display:none), and the By Week listeners
+  // below use el.querySelector (first-match-only), so a duplicate id here
+  // would leave this copy's buttons silently inert.
+  function bracketStickyBarHtml() {
+    const count = Object.keys(s.selected).length;
+    const pct = Math.min((count / requiredPickCount()) * 100, 100);
+    return `
+      <div class="sticky-bar" style="position:static; margin-top:16px;">
+        <div style="text-align:center; font-weight:600;">
+          \u{1F3C8} ${count} of ${requiredPickCount()} games selected
+          <div class="progress-track"><div class="progress-fill" style="width:${pct}%;"></div></div>
+        </div>
+        <div class="btn-row" style="margin-top:8px;">
+          <button class="btn btn-primary" id="bracket-lock-btn">Lock In Weekly Picks</button>
+          <button class="btn btn-secondary" id="bracket-refresh-btn" style="flex:0 0 auto; width:auto; padding:11px 14px;">\u{1F504}</button>
+        </div>
+        <div class="hint" style="text-align:center; margin-top:4px; font-size:0.78rem;">You don't have to pick all ${requiredPickCount()} at once -- lock in as many as you're sure about now, and come back for the rest later.</div>
+        <label class="hint" style="display:flex; align-items:center; gap:6px; margin-top:6px; justify-content:center;">
+          <input type="checkbox" id="bracket-auto-refresh-toggle" ${s.autoRefresh ? "checked" : ""}> Auto-refresh scores every 60s
+        </label>
+      </div>`;
+  }
+
   function bracketDiagramHtml() {
     const sport = (currentSeason?.sync_leagues && currentSeason.sync_leagues[0]) || "CFB";
-    return sport === "NFL" ? nflBracketFallbackHtml() : cfbBracketHtml();
+    const body = sport === "NFL" ? nflBracketFallbackHtml() : cfbBracketHtml();
+    return `${body}${bracketStickyBarHtml()}`;
   }
 
   function gameRowHtml(g, s, numbersMap, viewingOtherPlayer, otherPicksByGame) {

@@ -784,6 +784,18 @@ tr.cmp-me { background: var(--bg-elevated); }
 .bline-h { position: absolute; height: 2px; background: var(--border); }
 .bline-v { position: absolute; width: 2px; background: var(--border); }
 
+/* Picking directly from a bracket node (cfbBnodeInner / NFL gameCardHtml) --
+   reuses .pick-seg/.pick-seg-btn and .pick-locked as-is, just sized down to
+   fit inside the compact 170x64px .bnode box. */
+.pick-seg.vertical { flex-direction: column; gap: 2px; padding: 2px; }
+.bnode .pick-seg { margin-top: 2px; }
+.bnode .pick-seg-btn label {
+  padding: 3px 6px; font-size: 9.5px; line-height: 1.2; text-align: left;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.bnode .pick-locked { font-size: 9.5px; padding: 2px 0; }
+.bnode .pick-locked.has-pick { font-size: 9.5px; }
+
 /* NFL round-grouped fallback (no connector lines -- see comment above) */
 .round-group-label {
   font-size: 0.78rem; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.04em;
