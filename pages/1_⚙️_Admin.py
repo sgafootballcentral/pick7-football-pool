@@ -34,6 +34,7 @@ from shared import (
     compute_pool_summary,
     md_hard_breaks,
     render_text_file_uploader,
+    render_rules_pdf_manager,
     TIEBREAKER_LABELS, TIEBREAKER_DESCRIPTIONS, TIEBREAKER_NONE_LABEL,
 )
 from openpyxl import Workbook
@@ -3540,7 +3541,7 @@ with tab_leagues:
         st.error("No current season for this league.")
     else:
         _edit_name = st.text_input("League name:", value=CURRENT_LEAGUE["name"], key=f"edit_league_name_{CURRENT_LEAGUE_ID}")
-        _edit_league_row = supabase.table("leagues").select("tiebreaker_rules, custom_rules_text").eq("id", CURRENT_LEAGUE_ID).maybe_single().execute().data or {}
+        _edit_league_row = supabase.table("leagues").select("tiebreaker_rules, custom_rules_text, rules_pdf_url").eq("id", CURRENT_LEAGUE_ID).maybe_single().execute().data or {}
         _edit_tiebreaker_current = _edit_league_row.get("tiebreaker_rules") or []
 
         st.markdown("**Current Season**")
@@ -3695,6 +3696,7 @@ with tab_leagues:
         )
         _edit_rules_text_key = f"edit_league_custom_rules_{CURRENT_LEAGUE_ID}"
         render_text_file_uploader(f"edit_league_rules_{CURRENT_LEAGUE_ID}", _edit_rules_text_key)
+        render_rules_pdf_manager(supabase, CURRENT_LEAGUE_ID, _edit_rules_text_key, _edit_league_row.get("rules_pdf_url"))
         _edit_custom_rules_text = st.text_area(
             "Rules text (optional):", value=_edit_league_row.get("custom_rules_text") or "",
             key=_edit_rules_text_key, height=150,

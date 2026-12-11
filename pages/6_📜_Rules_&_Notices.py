@@ -26,6 +26,7 @@ from shared import (
     derive_home_away_names,
     md_hard_breaks,
     render_text_file_uploader,
+    render_rules_pdf_manager,
     TIEBREAKER_LABELS,
     TIEBREAKER_DESCRIPTIONS,
 )
@@ -158,7 +159,7 @@ st.title("📜 Rules & Notices")
 st.caption(f"How {_rn_current_league['name']} works, plus a running history of every notice that's gone out.")
 
 league_row = (
-    supabase.table("leagues").select("name, tiebreaker_rules, custom_rules_text")
+    supabase.table("leagues").select("name, tiebreaker_rules, custom_rules_text, rules_pdf_url")
     .eq("id", CURRENT_LEAGUE_ID).maybe_single().execute().data or {}
 )
 season = get_current_season()
@@ -243,10 +244,15 @@ if _custom_rules.strip():
 else:
     st.caption("No additional rules posted for this league yet.")
 
+_rules_pdf_url = league_row.get("rules_pdf_url")
+if _rules_pdf_url:
+    st.link_button("📄 View Full Rules (PDF)", _rules_pdf_url)
+
 if is_admin:
     with st.expander("✏️ Edit League Rules"):
         _rn_rules_text_key = f"rn_edit_rules_{CURRENT_LEAGUE_ID}"
         render_text_file_uploader(f"rn_rules_{CURRENT_LEAGUE_ID}", _rn_rules_text_key)
+        render_rules_pdf_manager(supabase, CURRENT_LEAGUE_ID, _rn_rules_text_key, _rules_pdf_url)
         _rules_edit_input = st.text_area(
             "Rules text:", value=_custom_rules, key=_rn_rules_text_key, height=150,
         )

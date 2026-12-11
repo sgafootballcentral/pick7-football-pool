@@ -94,6 +94,8 @@ export function renderRulesNotices(el, { supabase, user, isAdmin, isSuperAdmin, 
     rulesEditing: false,
     rulesSaving: false,
     rulesMsg: "",
+    pdfMsg: "",
+    pdfBusy: false,
     editingNoticeId: null,
     noticeSaving: false,
     pendingDelete: null, // {id, scope, dtStr, message} while the confirm modal is open
@@ -157,11 +159,28 @@ export function renderRulesNotices(el, { supabase, user, isAdmin, isSuperAdmin, 
 
   function rulesSectionHtml() {
     const customRules = (s.leagueRow && s.leagueRow.custom_rules_text) || "";
+    const pdfUrl = s.leagueRow && s.leagueRow.rules_pdf_url;
     const body = customRules.trim()
       ? `<div style="margin-top:4px;">${renderNoticeMarkup(customRules)}</div>`
       : `<div class="hint">No additional rules posted for this league yet.</div>`;
+    const pdfLink = pdfUrl ? `<div style="margin-top:8px;"><a class="btn btn-secondary" href="${escapeHtml(pdfUrl)}" target="_blank" rel="noopener" style="display:inline-block; width:auto; padding:8px 16px; text-decoration:none;">\u{1F4C4} View Full Rules (PDF)</a></div>` : "";
 
-    if (!isAdmin) return body;
+    if (!isAdmin) return body + pdfLink;
+
+    // PDF upload/replace saves itself immediately on selection (storage +
+    // update_league_rules_pdf RPC) -- there's no separate "save the file"
+    // step the way there is for the plain-text box below, which only
+    // saves on the Save Rules button. Text extraction from an uploaded
+    // PDF (same spirit as the .txt/.md uploader) is website-only -- the
+    // app just attaches the file here.
+    const pdfManage = `
+      <div class="field" style="margin-top:10px;">
+        ${pdfUrl ? `<button class="btn btn-secondary" id="rn-rules-pdf-remove-btn" style="width:auto; padding:8px 16px;">\u{1F5D1}️ Remove PDF</button>` : ""}
+        <label style="margin-top:8px;">Or attach a PDF (saved immediately as a downloadable file):</label>
+        <input type="file" id="rn-rules-pdf-file" accept="application/pdf">
+        ${s.pdfMsg ? `<div class="hint">${escapeHtml(s.pdfMsg)}</div>` : ""}
+      </div>
+    `;
 
     const editor = s.rulesEditing ? `
       <div class="card" style="margin-top:10px;">
@@ -173,6 +192,7 @@ export function renderRulesNotices(el, { supabase, user, isAdmin, isSuperAdmin, 
           <label>Rules text:</label>
           <textarea id="rn-rules-textarea" rows="6">${escapeHtml(customRules)}</textarea>
         </div>
+        ${pdfManage}
         ${s.rulesMsg ? `<div class="hint">${escapeHtml(s.rulesMsg)}</div>` : ""}
         <div class="btn-row">
           <button class="btn btn-primary" id="rn-rules-save-btn" ${s.rulesSaving ? "disabled" : ""}>${s.rulesSaving ? "Saving…" : "Save Rules"}</button>
@@ -186,7 +206,7 @@ export function renderRulesNotices(el, { supabase, user, isAdmin, isSuperAdmin, 
       </details>
     `;
 
-    return body + editor;
+    return body + pdfLink + editor;
   }
 
   function noticeHtml(n) {
@@ -311,6 +331,8 @@ export function renderRulesNotices(el, { supabase, user, isAdmin, isSuperAdmin, 
       }
     });
     el.querySelector("#rn-rules-save-btn")?.addEventListener("click", onSaveRules);
+    el.querySelector("#rn-rules-pdf-file")?.addEventListener("change", onUploadPdf);
+    el.querySelector("#rn-rules-pdf-remove-btn")?.addEventListener("click", onRemovePdf);
 
     el.querySelectorAll("[data-edit-notice]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -357,6 +379,65 @@ export function renderRulesNotices(el, { supabase, user, isAdmin, isSuperAdmin, 
     } catch (e) {
       s.rulesSaving = false;
       s.rulesMsg = "Database error: " + (e.message || e);
+      draw();
+    }
+  }
+
+  // Uploads/replaces this league's rules PDF immediately on selection --
+  // overwrites the fixed <league_id>/rules.pdf storage path (so no
+  // cleanup of a previous file is needed) and saves its public URL via
+  // update_league_rules_pdf. A cache-busting ?v= timestamp is appended
+  // since Supabase's own public URL for a path is otherwise stable even
+  // after the file underneath it changes, which would leave this (or
+  // anyone else's) browser serving the stale previous PDF.
+  async function onUploadPdf(e) {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    s.pdfBusy = true;
+    s.pdfMsg = "Uploading…";
+    draw();
+    try {
+      const path = `${currentLeague.id}/rules.pdf`;
+      const { error: upErr } = await supabase.storage.from("league-rules-pdfs").upload(path, f, {
+        contentType: "application/pdf", upsert: true,
+      });
+      if (upErr) throw upErr;
+      const { data } = supabase.storage.from("league-rules-pdfs").getPublicUrl(path);
+      const pdfUrl = `${data.publicUrl}?v=${Date.now()}`;
+      const { error: rpcErr } = await supabase.rpc("update_league_rules_pdf", {
+        p_league_id: currentLeague.id, p_rules_pdf_url: pdfUrl,
+      });
+      if (rpcErr) throw rpcErr;
+      if (s.leagueRow) s.leagueRow.rules_pdf_url = pdfUrl;
+      s.pdfBusy = false;
+      s.pdfMsg = "";
+      draw();
+    } catch (err) {
+      s.pdfBusy = false;
+      s.pdfMsg = "PDF upload failed: " + (err.message || err);
+      draw();
+    }
+  }
+
+  async function onRemovePdf() {
+    s.pdfBusy = true;
+    draw();
+    try {
+      try {
+        await supabase.storage.from("league-rules-pdfs").remove([`${currentLeague.id}/rules.pdf`]);
+      } catch (_) {
+        /* non-critical -- worst case an orphaned object sits in storage */
+      }
+      const { error } = await supabase.rpc("update_league_rules_pdf", {
+        p_league_id: currentLeague.id, p_rules_pdf_url: null,
+      });
+      if (error) throw error;
+      if (s.leagueRow) s.leagueRow.rules_pdf_url = null;
+      s.pdfBusy = false;
+      draw();
+    } catch (err) {
+      s.pdfBusy = false;
+      s.pdfMsg = "Couldn't remove the PDF: " + (err.message || err);
       draw();
     }
   }

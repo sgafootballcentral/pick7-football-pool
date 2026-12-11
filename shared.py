@@ -7,9 +7,12 @@
 # function that already knows its own supabase/CURRENT_LEAGUE_ID, so none
 # of their existing call sites had to change when this module was split out.
 
+import io
 import json
+import time
 import streamlit as st
 import streamlit.components.v1 as components
+import pypdf
 
 # Query-param / localStorage keys used to restore a session across a
 # browser refresh (see remember_session_in_browser / forget_session_in_browser
@@ -281,6 +284,109 @@ TIEBREAKER_DESCRIPTIONS = {
     "exact_score_guess": "Whoever's guess at a designated game's two team scores (not just the total) lands closest overall, among players still tied.",
 }
 TIEBREAKER_NONE_LABEL = "— Don't use —"
+
+
+# ---------------------------------------------------------------------
+# League Rules PDF attachment -- a league admin can attach a PDF (in
+# addition to the plain custom_rules_text above) from the Rules & Notices
+# page or Admin's Edit League panel. One PDF per league, stored at a
+# FIXED storage path (league-rules-pdfs/<league_id>/rules.pdf) so
+# re-uploading overwrites in place rather than piling up orphaned files.
+# ---------------------------------------------------------------------
+
+def extract_pdf_text(file_bytes):
+    """Pulls the plain text out of an uploaded PDF (every page, joined
+    with blank lines) to prefill a rules text_area -- lossy (drops all
+    layout/formatting/images), but lets an admin start from whatever they
+    already have as a PDF instead of retyping it by hand. Returns "" if
+    the PDF has no extractable text (e.g. a scanned image with no text
+    layer) rather than raising, so callers can show a clear message and
+    fall back to just attaching the file."""
+    try:
+        reader = pypdf.PdfReader(io.BytesIO(file_bytes))
+        pages_text = [(page.extract_text() or "").strip() for page in reader.pages]
+        return "\n\n".join(t for t in pages_text if t)
+    except Exception:
+        return ""
+
+
+def upload_league_rules_pdf(supabase, league_id, file_bytes):
+    """Uploads an admin's PDF for this league's rules to the fixed
+    <league_id>/rules.pdf path in the league-rules-pdfs bucket (upsert,
+    so a re-upload replaces it in place). Returns the public URL to save
+    via update_league_rules_pdf, with a cache-busting ?v=<timestamp>
+    query param -- Supabase's own public URL for a given path is
+    otherwise stable even after the file underneath it changes, which
+    would leave browsers/CDNs serving the stale previous PDF."""
+    path = f"{league_id}/rules.pdf"
+    supabase.storage.from_("league-rules-pdfs").upload(
+        path, file_bytes, {"content-type": "application/pdf", "upsert": "true"},
+    )
+    base_url = supabase.storage.from_("league-rules-pdfs").get_public_url(path)
+    return f"{base_url}?v={int(time.time())}"
+
+
+def remove_league_rules_pdf(supabase, league_id):
+    """Clears a league's attached rules PDF -- best-effort storage
+    cleanup (the object at its fixed path) plus the DB column that
+    points the Rules & Notices page/app at it. Safe to call even if
+    nothing was ever uploaded."""
+    try:
+        supabase.storage.from_("league-rules-pdfs").remove([f"{league_id}/rules.pdf"])
+    except Exception:
+        pass  # non-critical -- worst case an orphaned object sits in storage
+    supabase.rpc("update_league_rules_pdf", {
+        "p_league_id": league_id, "p_rules_pdf_url": None,
+    }).execute()
+
+
+def render_rules_pdf_manager(supabase, league_id, text_key, current_pdf_url):
+    """The PDF half of League Rules editing -- shown alongside the plain
+    custom_rules_text text_area (same text_key render_text_file_uploader
+    already fills from a .txt/.md upload). Shows a "View" link + "Remove"
+    button for whatever PDF is currently attached (if any), plus an
+    uploader to attach or replace one. A new PDF is uploaded/saved
+    IMMEDIATELY on selection (not deferred to the caller's own "Save"
+    button, since there's no separate "save the file" step the way
+    there is for the plain-text box) and its extracted text -- if any --
+    is dropped into text_key the same way a .txt/.md upload fills it, so
+    there's something to review/edit even though the PDF's own formatting
+    isn't editable. Caller must call this BEFORE instantiating the
+    text_area for text_key, same ordering constraint render_text_file_uploader
+    already has."""
+    if current_pdf_url:
+        col_view, col_remove = st.columns([3, 1])
+        with col_view:
+            st.link_button("📄 View Current Rules PDF", current_pdf_url)
+        with col_remove:
+            if st.button("🗑️ Remove PDF", key=f"rules_pdf_remove_{league_id}"):
+                try:
+                    remove_league_rules_pdf(supabase, league_id)
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Couldn't remove the PDF: {e}")
+
+    uploaded_pdf = st.file_uploader(
+        "Or attach a PDF (saved as a downloadable file immediately; its text -- if any -- also fills the box above):",
+        type=["pdf"], key=f"rules_pdf_upload_{league_id}",
+    )
+    if uploaded_pdf is not None:
+        applied_key = f"rules_pdf_upload_{league_id}_applied"
+        sig = (uploaded_pdf.name, uploaded_pdf.size)
+        if st.session_state.get(applied_key) != sig:
+            try:
+                file_bytes = uploaded_pdf.read()
+                pdf_url = upload_league_rules_pdf(supabase, league_id, file_bytes)
+                supabase.rpc("update_league_rules_pdf", {
+                    "p_league_id": league_id, "p_rules_pdf_url": pdf_url,
+                }).execute()
+                extracted = extract_pdf_text(file_bytes)
+                if extracted:
+                    st.session_state[text_key] = extracted
+                st.session_state[applied_key] = sig
+                st.rerun()
+            except Exception as e:
+                st.error(f"PDF upload failed: {e}")
 
 
 def derive_home_away_names(game):
