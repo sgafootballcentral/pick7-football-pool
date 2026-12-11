@@ -363,29 +363,39 @@ try:
             _tb_applied = False
 
             if _tb_rules and _tb_has_ties and season_last_week_complete(get_current_season_id(), _tb_season_weeks):
-                _tb_season_row = supabase.table("seasons").select("tiebreaker_game_id").eq("id", get_current_season_id()).maybe_single().execute().data or {}
-                _tb_final_total = None
-                _tb_home_score = None
-                _tb_away_score = None
-                _tb_guesses_by_username = {}
-                _tb_exact_guesses_by_username = {}
-                if _tb_season_row.get("tiebreaker_game_id"):
-                    _tb_game_row = supabase.table("games").select("status, home_score, away_score").eq("id", _tb_season_row["tiebreaker_game_id"]).maybe_single().execute().data
-                    if _tb_game_row and _tb_game_row.get("status") == "final" and _tb_game_row.get("home_score") is not None and _tb_game_row.get("away_score") is not None:
-                        _tb_home_score = float(_tb_game_row["home_score"])
-                        _tb_away_score = float(_tb_game_row["away_score"])
-                        _tb_final_total = _tb_home_score + _tb_away_score
-                    _tb_guess_rows = supabase.table("tiebreaker_guesses").select("user_id, guess, home_guess, away_guess").eq("season_id", get_current_season_id()).execute().data or []
-                    _tb_players = get_league_players(CURRENT_LEAGUE_ID)
-                    _tb_username_by_id = {p["id"]: p["username"] for p in _tb_players if p.get("id")}
-                    _tb_guesses_by_username = {
-                        _tb_username_by_id[g["user_id"]]: g["guess"]
-                        for g in _tb_guess_rows if g.get("user_id") in _tb_username_by_id
-                    }
-                    _tb_exact_guesses_by_username = {
-                        _tb_username_by_id[g["user_id"]]: {"home_guess": g.get("home_guess"), "away_guess": g.get("away_guess")}
-                        for g in _tb_guess_rows if g.get("user_id") in _tb_username_by_id
-                    }
+                # Each game-based method (score_guess / exact_score_guess) can
+                # point at a DIFFERENT game now -- season_tiebreaker_games has
+                # one row per (season, method), each embedding its own game's
+                # status/scores, so the two methods are resolved independently
+                # below instead of assuming they share one game.
+                _tb_game_rows = (
+                    supabase.table("season_tiebreaker_games")
+                    .select("method, games(status, home_score, away_score)")
+                    .eq("season_id", get_current_season_id()).execute().data or []
+                )
+                _tb_games_by_method = {r["method"]: r.get("games") for r in _tb_game_rows if r.get("games")}
+
+                def _tb_final_scores(method):
+                    g = _tb_games_by_method.get(method)
+                    if g and g.get("status") == "final" and g.get("home_score") is not None and g.get("away_score") is not None:
+                        return float(g["home_score"]), float(g["away_score"])
+                    return None, None
+
+                _tb_sg_home, _tb_sg_away = _tb_final_scores("score_guess")
+                _tb_final_total = (_tb_sg_home + _tb_sg_away) if _tb_sg_home is not None else None
+                _tb_home_score, _tb_away_score = _tb_final_scores("exact_score_guess")
+
+                _tb_guess_rows = supabase.table("tiebreaker_guesses").select("user_id, guess, home_guess, away_guess").eq("season_id", get_current_season_id()).execute().data or []
+                _tb_players = get_league_players(CURRENT_LEAGUE_ID)
+                _tb_username_by_id = {p["id"]: p["username"] for p in _tb_players if p.get("id")}
+                _tb_guesses_by_username = {
+                    _tb_username_by_id[g["user_id"]]: g["guess"]
+                    for g in _tb_guess_rows if g.get("user_id") in _tb_username_by_id
+                }
+                _tb_exact_guesses_by_username = {
+                    _tb_username_by_id[g["user_id"]]: {"home_guess": g.get("home_guess"), "away_guess": g.get("away_guess")}
+                    for g in _tb_guess_rows if g.get("user_id") in _tb_username_by_id
+                }
 
                 _tb_picks = _fetch_paginated("picks", "username, game_id, selected_team, margin", get_current_season_id())
                 _tb_games_rows = _fetch_paginated("games", "game_id, winning_team", get_current_season_id())

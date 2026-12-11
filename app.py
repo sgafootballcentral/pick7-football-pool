@@ -771,89 +771,115 @@ try:
 except Exception:
     pass  # non-critical -- never block the page over this
 
-# Season tiebreaker guess card -- only appears once an admin has set a
-# tiebreaker game for this season (Admin page, Picks tab, "Tiebreaker
-# Game" section). Not a blocking dialog -- a player can submit or change
-# their guess any time before the deadline, same spirit as picks
-# themselves. Self-only insert/update is enforced server-side by
-# tiebreaker_guesses' own RLS policies, so this upsert mirrors picks'
-# own upsert call above almost exactly.
-try:
-    if CURRENT_SEASON and CURRENT_SEASON.get("tiebreaker_game_id"):
-        _tb_game = (
-            supabase.table("games")
-            .select("display_text, week_number, kickoff_time, favorite_team, underdog_team, favorite_team_home")
-            .eq("id", CURRENT_SEASON["tiebreaker_game_id"]).maybe_single().execute().data
-        )
-        if _tb_game:
-            _tb_home_name, _tb_away_name = derive_home_away_names(_tb_game)
-            _tb_deadline_dt = None
-            if CURRENT_SEASON.get("tiebreaker_guess_deadline"):
-                _tb_deadline_dt = datetime.fromisoformat(CURRENT_SEASON["tiebreaker_guess_deadline"].replace("Z", "+00:00"))
-            _tb_closed = _tb_deadline_dt is not None and datetime.now(timezone.utc) >= _tb_deadline_dt
-            _tb_my_guess_row = (
-                supabase.table("tiebreaker_guesses").select("guess, home_guess, away_guess")
-                .eq("season_id", CURRENT_SEASON_ID).eq("user_id", user.id).maybe_single().execute().data
-            )
-            with st.container(border=True):
-                st.markdown("**🎯 Season Tiebreaker**")
-                st.caption(
-                    f"Week {_tb_game['week_number']}: {_tb_game['display_text']} — guess the combined final "
-                    "score, each team's exact final score, or both. Whichever method(s) this league uses "
-                    "decide the tie, but you can fill in either (or both) below."
-                )
-                if _tb_deadline_dt:
-                    _tb_deadline_str = _tb_deadline_dt.astimezone(ZoneInfo("America/New_York")).strftime("%a %m/%d %I:%M %p ET").replace(" 0", " ")
-                    if _tb_closed:
-                        st.caption(f"🔒 Guesses closed as of {_tb_deadline_str}.")
-                    else:
-                        st.caption(f"⏳ Guesses close {_tb_deadline_str}.")
-                if _tb_closed:
-                    if _tb_my_guess_row:
-                        _tb_parts = []
-                        if _tb_my_guess_row.get("guess") is not None:
-                            _tb_parts.append(f"combined **{_tb_my_guess_row['guess']:g}**")
-                        if _tb_my_guess_row.get("home_guess") is not None and _tb_my_guess_row.get("away_guess") is not None:
-                            _tb_parts.append(
-                                f"{_tb_away_name or 'away team'} **{_tb_my_guess_row['away_guess']:g}**, "
-                                f"{_tb_home_name or 'home team'} **{_tb_my_guess_row['home_guess']:g}**"
-                            )
-                        st.caption("Your guess: " + "; ".join(_tb_parts)) if _tb_parts else st.caption("You didn't submit a guess.")
-                    else:
-                        st.caption("You didn't submit a guess.")
-                else:
-                    _tb_guess_default = float(_tb_my_guess_row["guess"]) if _tb_my_guess_row and _tb_my_guess_row.get("guess") is not None else 0.0
-                    _tb_guess_input = st.number_input(
-                        "Combined final score (both teams added together):", min_value=0.0, step=1.0,
-                        value=_tb_guess_default, key="tiebreaker_guess_input",
+# Season tiebreaker guess card(s) -- each of the two game-based tiebreaker
+# methods (score_guess / exact_score_guess) can be keyed to its OWN game
+# now (season_tiebreaker_games, one row per (season, method) -- see the
+# Admin page's Picks tab, "Tiebreaker Games" section), so this renders up
+# to two independent cards, one per method that actually has a game set.
+# Not a blocking dialog -- a player can submit or change a guess any time
+# before that method's own deadline, same spirit as picks themselves.
+# Self-only insert/update is enforced server-side by tiebreaker_guesses'
+# own RLS policies, so each upsert below mirrors picks' own upsert call
+# above almost exactly -- and each one sends ONLY the column(s) that
+# method owns (guess, or home_guess+away_guess), so submitting one
+# method's guess never clobbers the other method's guess sitting on the
+# same tiebreaker_guesses row.
+def _render_tiebreaker_guess_card(method, is_exact):
+    _tb_row = (
+        supabase.table("season_tiebreaker_games")
+        .select("game_id, guess_deadline, games(display_text, week_number, kickoff_time, favorite_team, underdog_team, favorite_team_home)")
+        .eq("season_id", CURRENT_SEASON_ID).eq("method", method).maybe_single().execute().data
+    )
+    if not _tb_row or not _tb_row.get("games"):
+        return
+    _tb_game = _tb_row["games"]
+    _tb_home_name, _tb_away_name = derive_home_away_names(_tb_game) if is_exact else (None, None)
+    _tb_deadline_dt = None
+    if _tb_row.get("guess_deadline"):
+        _tb_deadline_dt = datetime.fromisoformat(_tb_row["guess_deadline"].replace("Z", "+00:00"))
+    _tb_closed = _tb_deadline_dt is not None and datetime.now(timezone.utc) >= _tb_deadline_dt
+    _tb_select_cols = "home_guess, away_guess" if is_exact else "guess"
+    _tb_my_guess_row = (
+        supabase.table("tiebreaker_guesses").select(_tb_select_cols)
+        .eq("season_id", CURRENT_SEASON_ID).eq("user_id", user.id).maybe_single().execute().data
+    )
+    with st.container(border=True):
+        st.markdown("**🎯 Season Tiebreaker — Exact Team Scores**" if is_exact else "**🎯 Season Tiebreaker — Combined Score**")
+        if is_exact:
+            st.caption(f"Week {_tb_game['week_number']}: {_tb_game['display_text']} — guess each team's exact final score.")
+        else:
+            st.caption(f"Week {_tb_game['week_number']}: {_tb_game['display_text']} — guess the combined final score (both teams' points added together).")
+        if _tb_deadline_dt:
+            _tb_deadline_str = _tb_deadline_dt.astimezone(ZoneInfo("America/New_York")).strftime("%a %m/%d %I:%M %p ET").replace(" 0", " ")
+            if _tb_closed:
+                st.caption(f"🔒 Guesses closed as of {_tb_deadline_str}.")
+            else:
+                st.caption(f"⏳ Guesses close {_tb_deadline_str}.")
+        if _tb_closed:
+            if is_exact:
+                if _tb_my_guess_row and _tb_my_guess_row.get("home_guess") is not None and _tb_my_guess_row.get("away_guess") is not None:
+                    st.caption(
+                        f"Your guess: {_tb_away_name or 'away team'} **{_tb_my_guess_row['away_guess']:g}**, "
+                        f"{_tb_home_name or 'home team'} **{_tb_my_guess_row['home_guess']:g}**"
                     )
-                    _tb_away_default = float(_tb_my_guess_row["away_guess"]) if _tb_my_guess_row and _tb_my_guess_row.get("away_guess") is not None else 0.0
-                    _tb_home_default = float(_tb_my_guess_row["home_guess"]) if _tb_my_guess_row and _tb_my_guess_row.get("home_guess") is not None else 0.0
-                    _tb_col_away, _tb_col_home = st.columns(2)
-                    with _tb_col_away:
-                        _tb_away_guess_input = st.number_input(
-                            f"{_tb_away_name or 'Away team'} exact score:", min_value=0.0, step=1.0,
-                            value=_tb_away_default, key="tiebreaker_away_guess_input",
-                        )
-                    with _tb_col_home:
-                        _tb_home_guess_input = st.number_input(
-                            f"{_tb_home_name or 'Home team'} exact score:", min_value=0.0, step=1.0,
-                            value=_tb_home_default, key="tiebreaker_home_guess_input",
-                        )
-                    if st.button("Submit Guess", key="submit_tiebreaker_guess"):
-                        try:
-                            supabase.table("tiebreaker_guesses").upsert({
-                                "season_id": CURRENT_SEASON_ID, "user_id": user.id,
-                                "guess": _tb_guess_input,
-                                "home_guess": _tb_home_guess_input,
-                                "away_guess": _tb_away_guess_input,
-                            }, on_conflict="season_id,user_id").execute()
-                            st.success("Guess submitted!")
-                            st.rerun()
-                        except Exception as e:
-                            st.error(f"Database error: {e}")
+                else:
+                    st.caption("You didn't submit a guess.")
+            else:
+                if _tb_my_guess_row and _tb_my_guess_row.get("guess") is not None:
+                    st.caption(f"Your guess: **{_tb_my_guess_row['guess']:g}**")
+                else:
+                    st.caption("You didn't submit a guess.")
+        else:
+            if is_exact:
+                _tb_away_default = float(_tb_my_guess_row["away_guess"]) if _tb_my_guess_row and _tb_my_guess_row.get("away_guess") is not None else 0.0
+                _tb_home_default = float(_tb_my_guess_row["home_guess"]) if _tb_my_guess_row and _tb_my_guess_row.get("home_guess") is not None else 0.0
+                _tb_col_away, _tb_col_home = st.columns(2)
+                with _tb_col_away:
+                    _tb_away_guess_input = st.number_input(
+                        f"{_tb_away_name or 'Away team'} exact score:", min_value=0.0, step=1.0,
+                        value=_tb_away_default, key=f"tiebreaker_away_guess_input_{method}",
+                    )
+                with _tb_col_home:
+                    _tb_home_guess_input = st.number_input(
+                        f"{_tb_home_name or 'Home team'} exact score:", min_value=0.0, step=1.0,
+                        value=_tb_home_default, key=f"tiebreaker_home_guess_input_{method}",
+                    )
+                if st.button("Submit Guess", key=f"submit_tiebreaker_guess_{method}"):
+                    try:
+                        supabase.table("tiebreaker_guesses").upsert({
+                            "season_id": CURRENT_SEASON_ID, "user_id": user.id,
+                            "home_guess": _tb_home_guess_input,
+                            "away_guess": _tb_away_guess_input,
+                        }, on_conflict="season_id,user_id").execute()
+                        st.success("Guess submitted!")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Database error: {e}")
+            else:
+                _tb_guess_default = float(_tb_my_guess_row["guess"]) if _tb_my_guess_row and _tb_my_guess_row.get("guess") is not None else 0.0
+                _tb_guess_input = st.number_input(
+                    "Combined final score (both teams added together):", min_value=0.0, step=1.0,
+                    value=_tb_guess_default, key=f"tiebreaker_guess_input_{method}",
+                )
+                if st.button("Submit Guess", key=f"submit_tiebreaker_guess_{method}"):
+                    try:
+                        supabase.table("tiebreaker_guesses").upsert({
+                            "season_id": CURRENT_SEASON_ID, "user_id": user.id,
+                            "guess": _tb_guess_input,
+                        }, on_conflict="season_id,user_id").execute()
+                        st.success("Guess submitted!")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Database error: {e}")
+
+
+try:
+    if CURRENT_SEASON:
+        _render_tiebreaker_guess_card("score_guess", is_exact=False)
+        _render_tiebreaker_guess_card("exact_score_guess", is_exact=True)
 except Exception:
     pass  # non-critical -- never block the page over this
+
 
 # game_week_status pre-aggregates one row per week instead of one row
 # per game -- same reason picks_week_tallies exists: an unfiltered pull

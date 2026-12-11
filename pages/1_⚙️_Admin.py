@@ -1633,88 +1633,104 @@ with tab_picks:
                 st.rerun()
 
     st.write("---")
-    with st.expander("🎯 Tiebreaker Game", expanded=False):
+    with st.expander("🎯 Tiebreaker Games", expanded=False):
 
-        # 6d. TIEBREAKER GAME -- only relevant if this league's tiebreaker chain
-        # (set in the Leagues tab's Edit League panel) includes the
-        # score-guess method; the game/deadline set here is what app.py's and
-        # docs/js/app.js's player-facing guess card point at, and what the
-        # standings tie-break resolution (Leaderboard.py / leaderboard.js)
-        # reads back. Per-season (not per-league) since the actual game --
-        # usually a bowl game or championship -- often isn't known until
-        # partway through the season.
+        # 6d. TIEBREAKER GAMES -- each tiebreaker method that needs a
+        # designated game (score_guess and exact_score_guess) gets its OWN
+        # row in season_tiebreaker_games, keyed by (season_id, method) --
+        # so a league can have the combined-score guess decided by one
+        # game and the exact-team-scores guess decided by a completely
+        # different one. Only relevant if this league's tiebreaker chain
+        # (set in the Leagues tab's Edit League panel) actually includes
+        # that method. Per-season (not per-league) since the actual games
+        # -- usually bowl games or a championship -- often aren't known
+        # until partway through the season.
         st.caption(
-            "Only used if this league's tiebreaker chain includes the score-guess or exact-team-scores "
-            "method (set under the Leagues tab). Players guess the final score of the game you pick here "
-            "-- combined, each team's exact score, or both -- and the closest guess wins among players "
-            "still tied once the season ends."
+            "Each method below can point at a different game if you want -- set them independently. "
+            "Players guess that game's score (combined, exact team scores, or both, depending on which "
+            "methods are set here) and the closest guess wins among players still tied once the season ends."
         )
 
         _tb_season_id = get_current_season_id()
-        _tb_season_row = supabase.table("seasons").select("tiebreaker_game_id, tiebreaker_guess_deadline").eq("id", _tb_season_id).maybe_single().execute().data or {}
         _tb_games = (
             supabase.table("games").select("id, display_text, week_number, kickoff_time")
             .eq("season_id", _tb_season_id).order("week_number").order("kickoff_time").execute().data or []
         )
         _tb_games_by_id = {g["id"]: g for g in _tb_games}
-        _tb_current_game = _tb_games_by_id.get(_tb_season_row.get("tiebreaker_game_id"))
+        _tb_configured_rows = (
+            supabase.table("season_tiebreaker_games").select("method, game_id, guess_deadline")
+            .eq("season_id", _tb_season_id).execute().data or []
+        )
+        _tb_configured_by_method = {r["method"]: r for r in _tb_configured_rows}
 
-        if _tb_current_game:
-            _tb_deadline_str = "no deadline set"
-            if _tb_season_row.get("tiebreaker_guess_deadline"):
-                _tb_deadline_dt = datetime.fromisoformat(_tb_season_row["tiebreaker_guess_deadline"].replace("Z", "+00:00"))
-                _tb_deadline_est = _tb_deadline_dt.astimezone(ZoneInfo("America/New_York"))
-                _tb_deadline_str = _tb_deadline_est.strftime("%a %m/%d %I:%M %p ET").replace(" 0", " ")
-            st.info(f"🎯 Week {_tb_current_game['week_number']}: **{_tb_current_game['display_text']}** — guesses close {_tb_deadline_str}")
-            if st.button("Remove tiebreaker game", key="remove_tiebreaker_game"):
-                supabase.rpc("remove_season_tiebreaker_game", {"p_season_id": _tb_season_id}).execute()
-                st.success("Tiebreaker game removed (any guesses already submitted were cleared too).")
-                st.rerun()
-        else:
-            st.caption("No tiebreaker game set for this season.")
+        _tb_method_specs = [
+            ("score_guess", "🎯 Score-Guess Game (combined total)"),
+            ("exact_score_guess", "🔢 Exact Team Scores Game"),
+        ]
+        for _tb_i, (_tb_method, _tb_method_label) in enumerate(_tb_method_specs):
+            if _tb_i > 0:
+                st.write("")
+            st.markdown(f"**{_tb_method_label}**")
+            _tb_row = _tb_configured_by_method.get(_tb_method)
+            _tb_current_game = _tb_games_by_id.get(_tb_row["game_id"]) if _tb_row else None
 
-        st.markdown("**Set / change the tiebreaker game:**")
-        if not _tb_games:
-            st.caption("No games exist for this season yet — add games before setting a tiebreaker game.")
-        else:
-            _tb_default_index = next(
-                (i for i, g in enumerate(_tb_games) if g["id"] == _tb_season_row.get("tiebreaker_game_id")), 0
-            )
-            _tb_picked_game = st.selectbox(
-                "Which game:", options=_tb_games,
-                index=_tb_default_index,
-                format_func=lambda g: f"Week {g['week_number']}: {g['display_text']}",
-                key=f"tiebreaker_game_select_{_tb_season_id}",
-            )
-            _tb_default_deadline_dt = datetime.now(ZoneInfo("America/New_York")) + timedelta(days=1)
-            if _tb_season_row.get("tiebreaker_guess_deadline"):
-                _tb_default_deadline_dt = datetime.fromisoformat(
-                    _tb_season_row["tiebreaker_guess_deadline"].replace("Z", "+00:00")
-                ).astimezone(ZoneInfo("America/New_York"))
-            col_tb_date, col_tb_time = st.columns(2)
-            with col_tb_date:
-                _tb_deadline_date = st.date_input("Deadline date", value=_tb_default_deadline_dt.date(), key=f"tiebreaker_deadline_date_{_tb_season_id}")
-            with col_tb_time:
-                _tb_deadline_time = st.time_input(
-                    "Deadline time", value=_tb_default_deadline_dt.time().replace(second=0, microsecond=0),
-                    key=f"tiebreaker_deadline_time_{_tb_season_id}",
-                )
-            st.caption("Eastern time. Players can submit or change their guess any time before this.")
-            if st.button("🎯 Set Tiebreaker Game", key="set_tiebreaker_game", type="primary"):
-                _tb_deadline_local = datetime.combine(_tb_deadline_date, _tb_deadline_time).replace(tzinfo=ZoneInfo("America/New_York"))
-                _tb_deadline_utc = _tb_deadline_local.astimezone(timezone.utc)
-                try:
-                    supabase.rpc("set_season_tiebreaker_game", {
-                        "p_season_id": _tb_season_id,
-                        "p_game_id": _tb_picked_game["id"],
-                        "p_deadline": _tb_deadline_utc.isoformat(),
-                    }).execute()
-                    st.success("Tiebreaker game set.")
+            if _tb_current_game:
+                _tb_deadline_str = "no deadline set"
+                if _tb_row.get("guess_deadline"):
+                    _tb_deadline_dt = datetime.fromisoformat(_tb_row["guess_deadline"].replace("Z", "+00:00"))
+                    _tb_deadline_est = _tb_deadline_dt.astimezone(ZoneInfo("America/New_York"))
+                    _tb_deadline_str = _tb_deadline_est.strftime("%a %m/%d %I:%M %p ET").replace(" 0", " ")
+                st.info(f"Week {_tb_current_game['week_number']}: **{_tb_current_game['display_text']}** — guesses close {_tb_deadline_str}")
+                if st.button(f"Remove {_tb_method_label}", key=f"remove_tiebreaker_game_{_tb_method}"):
+                    supabase.rpc("remove_season_tiebreaker_game", {"p_season_id": _tb_season_id, "p_method": _tb_method}).execute()
+                    st.success("Tiebreaker game removed (any guesses already submitted for this method were cleared too).")
                     st.rerun()
-                except Exception as e:
-                    st.error(f"Database error: {e}")
+            else:
+                st.caption("No game set for this method yet.")
+
+            if not _tb_games:
+                st.caption("No games exist for this season yet — add games before setting a tiebreaker game.")
+            else:
+                _tb_default_index = next(
+                    (i for i, g in enumerate(_tb_games) if _tb_row and g["id"] == _tb_row.get("game_id")), 0
+                )
+                _tb_picked_game = st.selectbox(
+                    "Which game:", options=_tb_games,
+                    index=_tb_default_index,
+                    format_func=lambda g: f"Week {g['week_number']}: {g['display_text']}",
+                    key=f"tiebreaker_game_select_{_tb_season_id}_{_tb_method}",
+                )
+                _tb_default_deadline_dt = datetime.now(ZoneInfo("America/New_York")) + timedelta(days=1)
+                if _tb_row and _tb_row.get("guess_deadline"):
+                    _tb_default_deadline_dt = datetime.fromisoformat(
+                        _tb_row["guess_deadline"].replace("Z", "+00:00")
+                    ).astimezone(ZoneInfo("America/New_York"))
+                col_tb_date, col_tb_time = st.columns(2)
+                with col_tb_date:
+                    _tb_deadline_date = st.date_input("Deadline date", value=_tb_default_deadline_dt.date(), key=f"tiebreaker_deadline_date_{_tb_season_id}_{_tb_method}")
+                with col_tb_time:
+                    _tb_deadline_time = st.time_input(
+                        "Deadline time", value=_tb_default_deadline_dt.time().replace(second=0, microsecond=0),
+                        key=f"tiebreaker_deadline_time_{_tb_season_id}_{_tb_method}",
+                    )
+                st.caption("Eastern time. Players can submit or change their guess any time before this.")
+                if st.button(f"Set {_tb_method_label}", key=f"set_tiebreaker_game_{_tb_method}", type="primary"):
+                    _tb_deadline_local = datetime.combine(_tb_deadline_date, _tb_deadline_time).replace(tzinfo=ZoneInfo("America/New_York"))
+                    _tb_deadline_utc = _tb_deadline_local.astimezone(timezone.utc)
+                    try:
+                        supabase.rpc("set_season_tiebreaker_game", {
+                            "p_season_id": _tb_season_id,
+                            "p_method": _tb_method,
+                            "p_game_id": _tb_picked_game["id"],
+                            "p_deadline": _tb_deadline_utc.isoformat(),
+                        }).execute()
+                        st.success("Tiebreaker game set.")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Database error: {e}")
 
     st.write("---")
+
 
     # 12. MANUALLY ENTER PICKS FOR A PLAYER (BY NUMBER)
     st.subheader("✍️ Manually Enter Picks for a Player")
