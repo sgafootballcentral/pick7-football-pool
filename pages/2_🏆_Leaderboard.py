@@ -29,6 +29,7 @@ from shared import (
     is_league_admin as _shared_is_league_admin,
     get_league_players as _shared_get_league_players,
     fetch_all_rows as _shared_fetch_all_rows,
+    compute_pool_summary,
 )
 
 SUPABASE_URL = st.secrets.get("SUPABASE_URL")
@@ -260,6 +261,18 @@ if st.session_state.get("user"):
 
 st.title("🏆 League Standings & Leaderboard")
 st.write("Running tab of each participant's record week over week.")
+
+# POOL & PAYOUTS -- visible to every player, not just admins (set under the
+# Admin page's Edit League panel). Hidden entirely when this league isn't
+# tracking a pool (no buy-in amount set for the current season).
+_pool_summary = compute_pool_summary(get_current_season(), get_league_players(CURRENT_LEAGUE_ID))
+if _pool_summary:
+    _pool_bits = "  ·  ".join(f"{label} ${amt:,.2f}" for label, amt in _pool_summary["payouts"])
+    st.info(
+        f"💰 **${_pool_summary['collected']:,.2f}** in the pool "
+        f"({_pool_summary['paid_count']} of {_pool_summary['total_count']} paid) — {_pool_bits}. "
+        f"Full pool if everyone pays: ${_pool_summary['target']:,.2f}."
+    )
 
 # Refresh controls, same idea as the main app page -- available to everyone,
 # since seeing updated standings matters to players too, not just admins.

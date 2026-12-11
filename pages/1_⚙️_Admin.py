@@ -31,6 +31,7 @@ from shared import (
     is_league_admin as _shared_is_league_admin,
     get_league_players as _shared_get_league_players,
     fetch_all_rows as _shared_fetch_all_rows,
+    compute_pool_summary,
 )
 from openpyxl import Workbook
 from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
@@ -2477,6 +2478,16 @@ with tab_players:
     # 14. PLAYER PAYMENT STATUS
     st.subheader("💰 Player Payment Status")
 
+    _pool_summary = compute_pool_summary(get_current_season(), get_league_players(CURRENT_LEAGUE_ID))
+    if _pool_summary:
+        _pool_bits = "  ·  ".join(f"{label} ${amt:,.2f}" for label, amt in _pool_summary["payouts"])
+        st.info(
+            f"💰 **${_pool_summary['collected']:,.2f}** in the pool right now "
+            f"({_pool_summary['paid_count']} of {_pool_summary['total_count']} paid) — {_pool_bits}. "
+            f"Full pool if everyone pays: ${_pool_summary['target']:,.2f}. "
+            "Change the buy-in or payout structure under the Leagues tab's Edit League panel."
+        )
+
     players_for_payment = get_league_players(CURRENT_LEAGUE_ID, order_by="username")
     if not players_for_payment:
         st.info("No players yet -- they need to log in at least once before they show up here.")
@@ -3543,6 +3554,98 @@ with tab_leagues:
             )
             _edit_season_weeks = None
 
+        st.markdown("**💰 Pool & Payouts**")
+        st.caption(
+            "Tracks how much is in the pool from players marked paid (see Player Payment "
+            "Status below), and how it splits by finishing place. Leave the buy-in at $0 to "
+            "not track a pool for this league."
+        )
+        _edit_buyin = st.number_input(
+            "Buy-in per player ($):", min_value=0.0, step=5.0, format="%.2f",
+            value=float(_edit_season.get("buyin_amount") or 0), key=f"edit_league_buyin_{CURRENT_LEAGUE_ID}",
+        )
+
+        _payout_mode_labels = {
+            "winner_take_all": "Winner takes all",
+            "top_2": "Top 2 (1st & 2nd)",
+            "top_3": "Top 3 (1st, 2nd & 3rd)",
+        }
+        _payout_mode_keys = list(_payout_mode_labels.keys())
+        _current_payout_mode = _edit_season.get("payout_mode") or "winner_take_all"
+        _edit_payout_mode_label = st.radio(
+            "Payout structure:",
+            options=[_payout_mode_labels[k] for k in _payout_mode_keys],
+            index=_payout_mode_keys.index(_current_payout_mode) if _current_payout_mode in _payout_mode_keys else 0,
+            key=f"edit_league_payout_mode_{CURRENT_LEAGUE_ID}", horizontal=True,
+        )
+        _edit_payout_mode = _payout_mode_keys[
+            [_payout_mode_labels[k] for k in _payout_mode_keys].index(_edit_payout_mode_label)
+        ]
+
+        _edit_payout_pct_2 = None
+        _edit_payout_pct_3 = None
+
+        if _edit_payout_mode == "winner_take_all":
+            _edit_payout_pct_1 = 100.0
+            _pct_total = 100.0
+            st.caption("1st place takes the entire pool.")
+        elif _edit_payout_mode == "top_2":
+            _pct1_default = float(_edit_season.get("payout_pct_1") or 70) if _current_payout_mode == "top_2" else 70.0
+            _pct2_default = float(_edit_season.get("payout_pct_2") or 30) if _current_payout_mode == "top_2" else 30.0
+            col_pct1, col_pct2 = st.columns(2)
+            with col_pct1:
+                _edit_payout_pct_1 = st.number_input(
+                    "1st place %:", min_value=0.0, max_value=100.0, value=_pct1_default, step=1.0,
+                    key=f"edit_league_pct1_{CURRENT_LEAGUE_ID}",
+                )
+            with col_pct2:
+                _edit_payout_pct_2 = st.number_input(
+                    "2nd place %:", min_value=0.0, max_value=100.0, value=_pct2_default, step=1.0,
+                    key=f"edit_league_pct2_{CURRENT_LEAGUE_ID}",
+                )
+            _pct_total = _edit_payout_pct_1 + _edit_payout_pct_2
+            (st.caption if abs(_pct_total - 100) < 0.01 else st.warning)(f"Adds up to {_pct_total:g}% (needs to be 100%).")
+        else:
+            _has_top3_saved = _current_payout_mode == "top_3" and _edit_season.get("payout_pct_1") is not None
+            _pct1_default = float(_edit_season.get("payout_pct_1")) if _has_top3_saved else 75.0
+            _pct2_default = float(_edit_season.get("payout_pct_2") or 0) if _has_top3_saved else 18.75
+            _pct3_default = float(_edit_season.get("payout_pct_3") or 0) if _has_top3_saved else 6.25
+            col_pct1, col_pct2, col_pct3 = st.columns(3)
+            with col_pct1:
+                _edit_payout_pct_1 = st.number_input(
+                    "1st place %:", min_value=0.0, max_value=100.0, value=_pct1_default, step=1.0,
+                    key=f"edit_league_pct1_{CURRENT_LEAGUE_ID}",
+                )
+            with col_pct2:
+                _edit_payout_pct_2 = st.number_input(
+                    "2nd place %:", min_value=0.0, max_value=100.0, value=_pct2_default, step=1.0,
+                    key=f"edit_league_pct2_{CURRENT_LEAGUE_ID}",
+                )
+            with col_pct3:
+                _edit_payout_pct_3 = st.number_input(
+                    "3rd place %:", min_value=0.0, max_value=100.0, value=_pct3_default, step=1.0,
+                    key=f"edit_league_pct3_{CURRENT_LEAGUE_ID}",
+                )
+            _pct_total = _edit_payout_pct_1 + _edit_payout_pct_2 + _edit_payout_pct_3
+            (st.caption if abs(_pct_total - 100) < 0.01 else st.warning)(f"Adds up to {_pct_total:g}% (needs to be 100%).")
+
+        if _edit_buyin > 0:
+            _edit_pool_preview = compute_pool_summary(
+                {
+                    "buyin_amount": _edit_buyin, "payout_mode": _edit_payout_mode,
+                    "payout_pct_1": _edit_payout_pct_1, "payout_pct_2": _edit_payout_pct_2,
+                    "payout_pct_3": _edit_payout_pct_3,
+                },
+                get_league_players(CURRENT_LEAGUE_ID),
+            )
+            if _edit_pool_preview:
+                _preview_bits = ", ".join(f"{label} ${amt:,.2f}" for label, amt in _edit_pool_preview["payouts"])
+                st.caption(
+                    f"Right now: **${_edit_pool_preview['collected']:,.2f}** collected "
+                    f"({_edit_pool_preview['paid_count']} of {_edit_pool_preview['total_count']} paid) → {_preview_bits}. "
+                    f"Full pool if everyone pays: ${_edit_pool_preview['target']:,.2f}."
+                )
+
         st.markdown("**🏆 Tiebreaker (season-end)**")
         st.caption(
             "Resolves ties in the final season standings once the last week is fully graded — "
@@ -3559,6 +3662,8 @@ with tab_leagues:
                 st.error("Pick at least one league to sync games from.")
             elif _lock_offset_str_stripped and not _lock_offset_str_stripped.lstrip("-").isdigit():
                 st.error("Default pick-lock must be a whole number of minutes.")
+            elif _edit_buyin > 0 and abs(_pct_total - 100) > 0.5:
+                st.error("Payout percentages must add up to 100%.")
             else:
                 if _lock_offset_str_stripped:
                     _edit_lock_offset_minutes = int(_lock_offset_str_stripped)
@@ -3577,6 +3682,11 @@ with tab_leagues:
                         "p_default_lock_offset_minutes": _edit_lock_offset_minutes,
                         "p_season_weeks": int(_edit_season_weeks) if _edit_season_weeks is not None else None,
                         "p_tiebreaker_rules": _edit_tiebreaker_rules,
+                        "p_buyin_amount": float(_edit_buyin) if _edit_buyin > 0 else None,
+                        "p_payout_mode": _edit_payout_mode,
+                        "p_payout_pct_1": float(_edit_payout_pct_1),
+                        "p_payout_pct_2": float(_edit_payout_pct_2) if _edit_payout_pct_2 is not None else None,
+                        "p_payout_pct_3": float(_edit_payout_pct_3) if _edit_payout_pct_3 is not None else None,
                     }).execute()
                     st.success("League settings saved!")
                     st.rerun()

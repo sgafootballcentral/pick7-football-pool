@@ -197,3 +197,54 @@ def get_league_players(supabase, league_id, order_by=None):
         return players_list
     except Exception:
         return []
+
+
+def compute_pool_summary(season, players):
+    """Given a season row (buyin_amount/payout_mode/payout_pct_1/2/3) and
+    this league's roster (as returned by get_league_players, each with a
+    "paid" key), works out the pool's current total, what it'd be if
+    everyone paid, and the dollar amount each payout place is worth right
+    now. Returns None if this season isn't tracking a pool at all (no
+    buy-in amount set) -- callers should hide the pool box in that case
+    rather than show a $0 one.
+
+    Recomputed fresh from live data every call rather than stored anywhere,
+    so it's always in sync with whoever's marked paid right now -- there's
+    nothing to go stale."""
+    if not season:
+        return None
+    buyin = season.get("buyin_amount")
+    if not buyin:
+        return None
+    buyin = float(buyin)
+    paid_count = sum(1 for p in players if p.get("paid"))
+    total_count = len(players)
+    collected = round(buyin * paid_count, 2)
+    target = round(buyin * total_count, 2)
+
+    mode = season.get("payout_mode") or "winner_take_all"
+    if mode == "top_3":
+        places = [
+            ("1st", float(season.get("payout_pct_1") or 0)),
+            ("2nd", float(season.get("payout_pct_2") or 0)),
+            ("3rd", float(season.get("payout_pct_3") or 0)),
+        ]
+    elif mode == "top_2":
+        places = [
+            ("1st", float(season.get("payout_pct_1") or 0)),
+            ("2nd", float(season.get("payout_pct_2") or 0)),
+        ]
+    else:
+        places = [("1st", 100.0)]
+
+    payouts = [(label, round(collected * pct / 100, 2)) for label, pct in places]
+
+    return {
+        "buyin": buyin,
+        "paid_count": paid_count,
+        "total_count": total_count,
+        "collected": collected,
+        "target": target,
+        "mode": mode,
+        "payouts": payouts,
+    }
