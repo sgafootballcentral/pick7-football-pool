@@ -177,7 +177,7 @@ def get_league_players(supabase, league_id, order_by=None):
     try:
         resp = (
             supabase.table("league_members")
-            .select("paid, payment_method, payment_method_other, players(*)")
+            .select("paid, payment_method, payment_method_other, free_play, players(*)")
             .eq("league_id", league_id).execute()
         )
         rows = resp.data or []
@@ -191,6 +191,7 @@ def get_league_players(supabase, league_id, order_by=None):
                 "paid": r.get("paid"),
                 "payment_method": r.get("payment_method"),
                 "payment_method_other": r.get("payment_method_other"),
+                "free_play": r.get("free_play"),
             })
         if order_by:
             players_list.sort(key=lambda pl: (pl.get(order_by) or "").lower())
@@ -217,8 +218,13 @@ def compute_pool_summary(season, players):
     if not buyin:
         return None
     buyin = float(buyin)
-    paid_count = sum(1 for p in players if p.get("paid"))
-    total_count = len(players)
+    # A free-play entry is on the roster and plays for standings, but never
+    # owes (or gets credited with paying) a buy-in -- counting it here would
+    # overstate the pool by one buy-in per comped player.
+    paying_players = [p for p in players if not p.get("free_play")]
+    free_play_count = len(players) - len(paying_players)
+    paid_count = sum(1 for p in paying_players if p.get("paid"))
+    total_count = len(paying_players)
     collected = round(buyin * paid_count, 2)
     target = round(buyin * total_count, 2)
 
@@ -243,6 +249,7 @@ def compute_pool_summary(season, players):
         "buyin": buyin,
         "paid_count": paid_count,
         "total_count": total_count,
+        "free_play_count": free_play_count,
         "collected": collected,
         "target": target,
         "mode": mode,

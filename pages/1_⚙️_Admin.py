@@ -2481,9 +2481,13 @@ with tab_players:
     _pool_summary = compute_pool_summary(get_current_season(), get_league_players(CURRENT_LEAGUE_ID))
     if _pool_summary:
         _pool_bits = "  ·  ".join(f"{label} ${amt:,.2f}" for label, amt in _pool_summary["payouts"])
+        _free_play_note = (
+            f" ({_pool_summary['free_play_count']} on a free play, not counted)"
+            if _pool_summary["free_play_count"] else ""
+        )
         st.info(
             f"💰 **${_pool_summary['collected']:,.2f}** in the pool right now "
-            f"({_pool_summary['paid_count']} of {_pool_summary['total_count']} paid) — {_pool_bits}. "
+            f"({_pool_summary['paid_count']} of {_pool_summary['total_count']} paid){_free_play_note} — {_pool_bits}. "
             f"Full pool if everyone pays: ${_pool_summary['target']:,.2f}. "
             "Change the buy-in or payout structure under the Leagues tab's Edit League panel."
         )
@@ -2496,6 +2500,8 @@ with tab_players:
 
         if not edit_payment_status:
             def _payment_method_label(p):
+                if p.get("free_play"):
+                    return "Free"
                 if not p.get("paid"):
                     return "—"
                 method = p.get("payment_method") or "—"
@@ -2503,11 +2509,16 @@ with tab_players:
                     return f"Other ({p['payment_method_other']})"
                 return method
 
+            def _paid_label(p):
+                if p.get("free_play"):
+                    return "🎟️ Free Play"
+                return "✅" if p.get("paid") else "❌"
+
             st.dataframe(
                 [
                     {
                         "Player": p["username"],
-                        "Paid?": "✅" if p.get("paid") else "❌",
+                        "Paid?": _paid_label(p),
                         "Payment Method": _payment_method_label(p),
                     }
                     for p in players_for_payment
@@ -2523,15 +2534,17 @@ with tab_players:
             # makes that actually possible.
             method_options = ["", "CashApp", "Venmo", "Cash", "Other"]
 
-            col_h1, col_h2, col_h3, col_h4 = st.columns([2, 1, 2, 2])
+            col_h1, col_h2, col_h3, col_h4, col_h5 = st.columns([2, 1, 2, 2, 1])
             col_h1.markdown("**Player**")
             col_h2.markdown("**Paid?**")
             col_h3.markdown("**Payment Method**")
             col_h4.markdown("**Other Method (if 'Other')**")
+            col_h5.markdown("**Free Play?**")
+            st.caption("Free Play -- a comped entry (e.g. yours) that plays for standings but never counts toward the pool.")
 
             for p in players_for_payment:
                 pid = p["id"]
-                col1, col2, col3, col4 = st.columns([2, 1, 2, 2])
+                col1, col2, col3, col4, col5 = st.columns([2, 1, 2, 2, 1])
 
                 with col1:
                     st.write(p["username"])
@@ -2550,6 +2563,11 @@ with tab_players:
                         disabled=(not paid_checked) or selected_method != "Other", label_visibility="collapsed",
                         placeholder="Describe other method",
                     )
+                with col5:
+                    st.checkbox(
+                        "Free Play?", value=bool(p.get("free_play")), key=f"free_play_{pid}",
+                        label_visibility="collapsed",
+                    )
 
             if st.button("Save Payment Status", key="save_payment_status"):
                 try:
@@ -2560,13 +2578,16 @@ with tab_players:
                         # stale value, never save a method/other for someone unpaid.
                         selected_method = st.session_state.get(f"method_{pid}", "") if paid_checked else ""
                         other_val = st.session_state.get(f"other_{pid}", "") if (paid_checked and selected_method == "Other") else ""
-                        # paid/payment_method/payment_method_other live on
-                        # league_members, scoped to this league -- not on the
-                        # global players row (see shared.get_league_players).
+                        free_play_checked = st.session_state.get(f"free_play_{pid}", False)
+                        # paid/payment_method/payment_method_other/free_play
+                        # live on league_members, scoped to this league --
+                        # not on the global players row (see
+                        # shared.get_league_players).
                         supabase.table("league_members").update({
                             "paid": bool(paid_checked),
                             "payment_method": selected_method or None,
                             "payment_method_other": other_val or None,
+                            "free_play": bool(free_play_checked),
                         }).eq("league_id", CURRENT_LEAGUE_ID).eq("user_id", pid).execute()
                     st.success("Payment status updated.")
                 except Exception as e:
@@ -3640,9 +3661,13 @@ with tab_leagues:
             )
             if _edit_pool_preview:
                 _preview_bits = ", ".join(f"{label} ${amt:,.2f}" for label, amt in _edit_pool_preview["payouts"])
+                _preview_free_note = (
+                    f" ({_edit_pool_preview['free_play_count']} on a free play, not counted)"
+                    if _edit_pool_preview["free_play_count"] else ""
+                )
                 st.caption(
                     f"Right now: **${_edit_pool_preview['collected']:,.2f}** collected "
-                    f"({_edit_pool_preview['paid_count']} of {_edit_pool_preview['total_count']} paid) → {_preview_bits}. "
+                    f"({_edit_pool_preview['paid_count']} of {_edit_pool_preview['total_count']} paid){_preview_free_note} → {_preview_bits}. "
                     f"Full pool if everyone pays: ${_edit_pool_preview['target']:,.2f}."
                 )
 

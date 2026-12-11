@@ -268,9 +268,13 @@ st.write("Running tab of each participant's record week over week.")
 _pool_summary = compute_pool_summary(get_current_season(), get_league_players(CURRENT_LEAGUE_ID))
 if _pool_summary:
     _pool_bits = "  ·  ".join(f"{label} ${amt:,.2f}" for label, amt in _pool_summary["payouts"])
+    _lb_free_play_note = (
+        f" ({_pool_summary['free_play_count']} on a free play, not counted)"
+        if _pool_summary["free_play_count"] else ""
+    )
     st.info(
         f"💰 **${_pool_summary['collected']:,.2f}** in the pool "
-        f"({_pool_summary['paid_count']} of {_pool_summary['total_count']} paid) — {_pool_bits}. "
+        f"({_pool_summary['paid_count']} of {_pool_summary['total_count']} paid){_lb_free_play_note} — {_pool_bits}. "
         f"Full pool if everyone pays: ${_pool_summary['target']:,.2f}."
     )
 
