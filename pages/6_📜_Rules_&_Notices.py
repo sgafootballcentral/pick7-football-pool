@@ -25,6 +25,7 @@ from shared import (
     compute_pool_summary,
     derive_home_away_names,
     md_hard_breaks,
+    render_text_file_uploader,
     TIEBREAKER_LABELS,
     TIEBREAKER_DESCRIPTIONS,
 )
@@ -244,8 +245,10 @@ else:
 
 if is_admin:
     with st.expander("✏️ Edit League Rules"):
+        _rn_rules_text_key = f"rn_edit_rules_{CURRENT_LEAGUE_ID}"
+        render_text_file_uploader(f"rn_rules_{CURRENT_LEAGUE_ID}", _rn_rules_text_key)
         _rules_edit_input = st.text_area(
-            "Rules text:", value=_custom_rules, key=f"rn_edit_rules_{CURRENT_LEAGUE_ID}", height=150,
+            "Rules text:", value=_custom_rules, key=_rn_rules_text_key, height=150,
         )
         if st.button("Save Rules", key="rn_save_rules_btn"):
             try:

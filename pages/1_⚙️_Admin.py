@@ -33,6 +33,7 @@ from shared import (
     fetch_all_rows as _shared_fetch_all_rows,
     compute_pool_summary,
     md_hard_breaks,
+    render_text_file_uploader,
     TIEBREAKER_LABELS, TIEBREAKER_DESCRIPTIONS, TIEBREAKER_NONE_LABEL,
 )
 from openpyxl import Workbook
@@ -3692,9 +3693,11 @@ with tab_leagues:
             "tiebreaker, etc.) -- this is just for anything those settings don't already say, "
             "like conduct or payment-deadline rules."
         )
+        _edit_rules_text_key = f"edit_league_custom_rules_{CURRENT_LEAGUE_ID}"
+        render_text_file_uploader(f"edit_league_rules_{CURRENT_LEAGUE_ID}", _edit_rules_text_key)
         _edit_custom_rules_text = st.text_area(
             "Rules text (optional):", value=_edit_league_row.get("custom_rules_text") or "",
-            key=f"edit_league_custom_rules_{CURRENT_LEAGUE_ID}", height=150,
+            key=_edit_rules_text_key, height=150,
         )
 
         if st.button("Save Changes", key="save_league_settings_btn"):
@@ -3762,6 +3765,7 @@ with tab_leagues:
             st.markdown("**🏆 Tiebreaker (season-end)**")
             _new_league_tiebreaker_rules = render_tiebreaker_picker("new_league", [])
             st.markdown("**📜 League Rules (optional)**")
+            render_text_file_uploader("new_league_rules", "new_league_rules_text")
             _new_league_rules_text = st.text_area(
                 "Shown on the Rules & Notices page -- can also be added/edited later from Edit League.",
                 key="new_league_rules_text", height=100,

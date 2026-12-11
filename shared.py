@@ -8,6 +8,7 @@
 # of their existing call sites had to change when this module was split out.
 
 import json
+import streamlit as st
 import streamlit.components.v1 as components
 
 # Query-param / localStorage keys used to restore a session across a
@@ -304,6 +305,38 @@ def derive_home_away_names(game):
         away, home = dt.split(" at ", 1)
         return home.strip(), away.strip()
     return None, None
+
+
+def render_text_file_uploader(key_prefix, text_key):
+    """Renders a small 'upload a .txt/.md file' control that fills in a
+    text_area instead of typing it by hand -- used for the League Rules
+    text, which can run long enough that pasting from a file beats
+    retyping it. MUST be called BEFORE the text_area with key=text_key is
+    instantiated: it works by seeding st.session_state[text_key] and
+    rerunning, and Streamlit refuses to change a widget's session_state
+    value after that widget has already been created in the same run.
+
+    Only applies a given upload ONCE (tracked by filename+size under
+    f"{key_prefix}_upload_applied") rather than every rerun -- since
+    Streamlit keeps re-delivering the same UploadedFile object on every
+    rerun for as long as that file stays selected in the widget, applying
+    it unconditionally would silently stomp on anything the admin typed
+    into the text area afterward, making it feel read-only until they
+    removed the file."""
+    uploaded = st.file_uploader(
+        "Or upload a .txt/.md file to fill this in:", type=["txt", "md"], key=f"{key_prefix}_upload",
+    )
+    if uploaded is not None:
+        applied_key = f"{key_prefix}_upload_applied"
+        sig = (uploaded.name, uploaded.size)
+        if st.session_state.get(applied_key) != sig:
+            try:
+                file_text = uploaded.read().decode("utf-8", errors="replace")
+            except Exception:
+                file_text = ""
+            st.session_state[text_key] = file_text
+            st.session_state[applied_key] = sig
+            st.rerun()
 
 
 def md_hard_breaks(text):
