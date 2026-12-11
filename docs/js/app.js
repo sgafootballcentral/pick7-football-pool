@@ -5,6 +5,7 @@ import { renderLeaderboard } from "./leaderboard.js";
 import { renderCompare } from "./compare.js";
 import { renderChat } from "./chat.js";
 import { renderRequestsVotes } from "./requestsVotes.js";
+import { renderRulesNotices } from "./rules.js";
 import { renderSetNewPassword } from "./recovery.js";
 import { pushSupported, getPushState, subscribeToPush, unsubscribeFromPush } from "./push.js";
 
@@ -1732,6 +1733,7 @@ function openMoreMenu() {
   const items = [
     { tab: "chat", icon: "\u{1F4AC}", label: "Chat", badge: state.hasUnreadChat },
     { tab: "requests", icon: "\u{1F5F3}\uFE0F", label: "Requests", badge: false },
+    { tab: "rules", icon: "\u{1F4DC}", label: "Rules & Notices", badge: false },
     ...(state.isAdmin ? [{ tab: "admin", icon: "⚙️", label: "Admin", badge: false }] : []),
   ];
 
@@ -3325,6 +3327,7 @@ export function render() {
   else if (state.activeTab === "chat") renderChat(slot, ctx);
   else if (state.activeTab === "requests") renderRequestsVotes(slot, ctx);
   else if (state.activeTab === "admin") renderAdminLeagues(slot, ctx);
+  else if (state.activeTab === "rules") renderRulesNotices(slot, ctx);
 }
 
 // Ask the browser to treat this origin's storage (localStorage, where the

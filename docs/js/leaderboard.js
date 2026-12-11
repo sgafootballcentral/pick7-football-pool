@@ -9,6 +9,7 @@ const TIEBREAKER_SHORT_LABELS = {
   head_to_head: "Head-to-Head",
   margin: "Cumulative Margin",
   score_guess: "Score Guess",
+  exact_score_guess: "Exact Score Guess",
 };
 
 // Supabase's API caps an unfiltered select at 1000 rows -- a season with
@@ -80,6 +81,20 @@ function tiebreakerScores(rule, usernames, ctx) {
     for (const u of usernames) {
       const guess = ctx.guessesByUsername[u];
       result[u] = guess == null ? null : -Math.abs(Number(guess) - ctx.finalTotal);
+    }
+    return result;
+  }
+
+  if (rule === "exact_score_guess") {
+    if (ctx.tbHomeScore == null || ctx.tbAwayScore == null) return null;
+    const result = {};
+    for (const u of usernames) {
+      const g = ctx.exactGuessesByUsername[u];
+      if (!g || g.homeGuess == null || g.awayGuess == null) {
+        result[u] = null;
+      } else {
+        result[u] = -(Math.abs(Number(g.homeGuess) - ctx.tbHomeScore) + Math.abs(Number(g.awayGuess) - ctx.tbAwayScore));
+      }
     }
     return result;
   }
@@ -753,13 +768,34 @@ export function renderLeaderboard(el, { supabase, user, username, unreadDmSender
       s.tiebreakerRules = rules;
       if (!seasonComplete) return;
 
-      const [{ data: seasonRow }, picksRows, gamesRows] = await Promise.all([
-        supabase.from("seasons").select("tiebreaker_game_id").eq("id", s.selectedSeasonId).maybeSingle(),
+      // Each game-based method (score_guess / exact_score_guess) can point
+      // at a DIFFERENT game -- season_tiebreaker_games has one row per
+      // (season, method), each embedding its own game's status/scores, so
+      // the two methods are resolved independently here instead of
+      // assuming they share one game (mirrors pages/2_🏆_Leaderboard.py's
+      // own _tb_final_scores() exactly; the single shared seasons.
+      // tiebreaker_game_id column this used to read is no longer kept up
+      // to date by the admin UI -- see season_tiebreaker_games instead).
+      const [{ data: tbGameRows }, picksRows, gamesRows] = await Promise.all([
+        supabase.from("season_tiebreaker_games").select("method, games(status, home_score, away_score)").eq("season_id", s.selectedSeasonId),
         fetchAllRows(supabase, "picks", "username, game_id, selected_team, margin", s.selectedSeasonId),
         fetchAllRows(supabase, "games", "game_id, winning_team", s.selectedSeasonId),
       ]);
+      const tbGamesByMethod = {};
+      for (const r of tbGameRows || []) {
+        if (r.games) tbGamesByMethod[r.method] = r.games;
+      }
+      function tbFinalScores(method) {
+        const g = tbGamesByMethod[method];
+        if (g && g.status === "final" && g.home_score != null && g.away_score != null) {
+          return [Number(g.home_score), Number(g.away_score)];
+        }
+        return [null, null];
+      }
+      const [sgHome, sgAway] = tbFinalScores("score_guess");
+      const finalTotal = sgHome != null ? sgHome + sgAway : null;
+      const [tbHomeScore, tbAwayScore] = tbFinalScores("exact_score_guess");
 
-      let finalTotal = null;
       // Built from this season's own picks_week_tallies rows (already
       // fetched above into s.picksData) rather than a separate, unscoped
       // players query -- every player with a tiebreaker guess has at
@@ -767,22 +803,20 @@ export function renderLeaderboard(el, { supabase, user, username, unreadDmSender
       const usernameById = {};
       for (const r of s.picksData) usernameById[r.user_id] = r.username;
       const guessesByUsername = {};
-      if (seasonRow?.tiebreaker_game_id) {
-        const { data: tbGame } = await supabase.from("games").select("status, home_score, away_score")
-          .eq("id", seasonRow.tiebreaker_game_id).maybeSingle();
-        if (tbGame && tbGame.status === "final" && tbGame.home_score != null && tbGame.away_score != null) {
-          finalTotal = Number(tbGame.home_score) + Number(tbGame.away_score);
-        }
-        const { data: guessRows } = await supabase.from("tiebreaker_guesses").select("user_id, guess").eq("season_id", s.selectedSeasonId);
+      const exactGuessesByUsername = {};
+      if (sgHome != null || tbHomeScore != null) {
+        const { data: guessRows } = await supabase.from("tiebreaker_guesses").select("user_id, guess, home_guess, away_guess").eq("season_id", s.selectedSeasonId);
         for (const g of guessRows || []) {
           const uname = usernameById[g.user_id];
-          if (uname) guessesByUsername[uname] = g.guess;
+          if (!uname) continue;
+          if (g.guess != null) guessesByUsername[uname] = g.guess;
+          exactGuessesByUsername[uname] = { homeGuess: g.home_guess, awayGuess: g.away_guess };
         }
       }
 
       const gamesById = {};
       for (const g of gamesRows) gamesById[g.game_id] = g;
-      s.tiebreakCtx = { picks: picksRows, gamesById, finalTotal, guessesByUsername };
+      s.tiebreakCtx = { picks: picksRows, gamesById, finalTotal, guessesByUsername, tbHomeScore, tbAwayScore, exactGuessesByUsername };
     } catch (_) {
       s.tiebreakerRules = [];
       s.tiebreakCtx = null;
