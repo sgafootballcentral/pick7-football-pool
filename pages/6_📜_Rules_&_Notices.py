@@ -20,6 +20,7 @@ from shared import (
     get_current_season_id as _shared_get_current_season_id,
     get_user_leagues as _shared_get_user_leagues,
     is_league_admin as _shared_is_league_admin,
+    is_global_super_admin as _shared_is_global_super_admin,
     get_league_players as _shared_get_league_players,
     compute_pool_summary,
     derive_home_away_names,
@@ -58,6 +59,10 @@ def get_user_leagues(uid):
 
 def is_league_admin(league_id, uid):
     return _shared_is_league_admin(supabase, league_id, uid)
+
+
+def is_global_super_admin(uid):
+    return _shared_is_global_super_admin(supabase, uid)
 
 
 def get_league_players(league_id):
@@ -111,6 +116,42 @@ st.session_state["current_league_id"] = _rn_current_league["id"]
 CURRENT_LEAGUE_ID = _rn_current_league["id"]
 
 is_admin = is_league_admin(CURRENT_LEAGUE_ID, user.id)
+IS_SUPER_ADMIN = is_global_super_admin(user.id)
+
+
+def confirm_cancel_buttons(confirm_label, cancel_key=None):
+    """Same Yes/Cancel button pair layout as Admin.py's confirm_* dialogs --
+    kept as its own small copy here rather than importing across pages
+    (Admin.py's filename isn't a clean import target), same convention
+    this page already follows for its other small shared.py wrapper
+    functions. Returns (confirm_clicked, cancel_clicked)."""
+    col_yes, col_no = st.columns(2)
+    with col_yes:
+        confirm_clicked = st.button(confirm_label, type="primary", use_container_width=True)
+    with col_no:
+        cancel_clicked = st.button("Cancel", use_container_width=True, key=cancel_key)
+    return confirm_clicked, cancel_clicked
+
+
+@st.dialog("⚠️ Delete This Notice?")
+def confirm_delete_notice(info):
+    st.caption(info["scope"] + "  ·  " + info["dt_str"])
+    st.write(md_hard_breaks(info["message"]))
+    st.write("This permanently removes this notice from the history for everyone. This cannot be undone.")
+
+    delete_clicked, cancel_clicked = confirm_cancel_buttons("Yes, delete")
+
+    if delete_clicked:
+        try:
+            supabase.table("admin_notices").delete().eq("id", info["id"]).execute()
+            st.session_state.pending_notice_delete = None
+            st.rerun()
+        except Exception as e:
+            st.error(f"Database error: {e}")
+    elif cancel_clicked:
+        st.session_state.pending_notice_delete = None
+        st.rerun()
+
 
 st.title("📜 Rules & Notices")
 st.caption(f"How {_rn_current_league['name']} works, plus a running history of every notice that's gone out.")
@@ -240,8 +281,24 @@ else:
     for _n in _notice_rows:
         _dt = datetime.fromisoformat(_n["created_at"].replace("Z", "+00:00")).astimezone(ZoneInfo("America/New_York"))
         _dt_str = _dt.strftime("%a %m/%d/%Y %I:%M %p ET").replace(" 0", " ")
-        _scope = "🌐 App-Wide" if _n.get("league_id") is None else "🏈 This League"
+        _is_appwide = _n.get("league_id") is None
+        _scope = "🌐 App-Wide" if _is_appwide else "🏈 This League"
         _active_tag = "  ·  🟢 Currently posted" if _n.get("active") else ""
+        # Deleting an app-wide notice affects every league, so that's
+        # gated to a global super admin -- same split as who's allowed to
+        # POST one in the first place (Admin.py's App-Wide Notice section
+        # is already super-admin-only). This league's own admin can
+        # delete this league's own notices.
+        _can_delete = (IS_SUPER_ADMIN if _is_appwide else is_admin)
         with st.container(border=True):
             st.caption(f"{_scope}  ·  {_dt_str}{_active_tag}")
             st.markdown(md_hard_breaks(_n["message"]))
+            if _can_delete:
+                if st.button("🗑️ Delete from history", key=f"delete_notice_{_n['id']}"):
+                    st.session_state.pending_notice_delete = {
+                        "id": _n["id"], "scope": _scope, "dt_str": _dt_str, "message": _n["message"],
+                    }
+                    st.rerun()
+
+if st.session_state.get("pending_notice_delete"):
+    confirm_delete_notice(st.session_state.pending_notice_delete)
