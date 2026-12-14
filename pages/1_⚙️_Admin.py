@@ -756,6 +756,19 @@ with tab_setup:
                 total_games_inserted = 0
                 skipped_no_line = 0
                 skipped_non_playoff = 0
+                skipped_duplicate_fetch = 0
+                # ESPN's scoreboard "dates" filter isn't a strict single-day
+                # partition -- confirmed directly against the live API that
+                # the same event can come back under more than one adjacent
+                # date_str (a late-kickoff game straddling a UTC/Eastern day
+                # boundary, or a bowl ESPN just lists across several days).
+                # A two-(or more-)day admin window can then hand this loop
+                # the exact same event twice; since each insert() below is a
+                # plain INSERT (not an upsert), the second attempt would hit
+                # games.game_id's unique constraint and fail the whole sync.
+                # Tracked across the whole run (not reset per day/league) so
+                # it catches a repeat from any earlier date_str too.
+                seen_game_ids = set()
                 earliest_kickoff_iso = None  # tracked below, for the default-lock-offset auto-insert
                 headers = {
                     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
@@ -775,6 +788,12 @@ with tab_setup:
                     for event in response_data.get("events", []):
                         game_id = event.get("id")
                         kickoff_time = event.get("date")
+                        espn_game_id = f"espn_{game_id}"
+
+                        if espn_game_id in seen_game_ids:
+                            skipped_duplicate_fetch += 1
+                            continue  # already pulled earlier in this same sync run
+                        seen_game_ids.add(espn_game_id)
 
                         # Target index array zero nodes safely
                         competitions = event.get("competitions", [{}])[0]
@@ -886,7 +905,7 @@ with tab_setup:
 
                         # Save clean rows straight to your Supabase tables
                         supabase.table("games").insert({
-                            "game_id": f"espn_{game_id}",
+                            "game_id": espn_game_id,
                             "game_number": total_games_inserted,
                             "league": target_league["name"],
                             "favorite_team": fav_team,
@@ -906,6 +925,8 @@ with tab_setup:
                 _skip_note = f"skipped {skipped_no_line} with no spread"
                 if _is_playoff_bracket:
                     _skip_note += f", {skipped_non_playoff} non-playoff games"
+                if skipped_duplicate_fetch:
+                    _skip_note += f", {skipped_duplicate_fetch} duplicate (already pulled this run)"
                 st.success(
                     f"Success! Pulled {total_games_inserted} games with a posted line "
                     f"({_skip_note}) from {start_date} to {end_date} into Week {target_week}!"
