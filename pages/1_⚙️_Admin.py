@@ -725,6 +725,14 @@ with tab_setup:
                 # CFB Playoffs season syncs CFB only, no NFL playoff games mixed
                 # in) -- defaults to both, matching every season before this.
                 _sync_leagues = (get_current_season() or {}).get("sync_leagues") or ["NFL", "CFB"]
+                # A Playoff Bracket season (single-sport by construction, see
+                # the league_format check above) should only ever pull in the
+                # real playoff games -- ESPN's CFB scoreboard for a given date
+                # returns EVERY FBS game with a posted line, which on a
+                # playoff weekend includes unrelated non-CFP bowl games
+                # kicking off the same day. Filtered below via each event's
+                # own ESPN-supplied notes headline, not guessed.
+                _is_playoff_bracket = (get_current_season() or {}).get("league_format") == "playoff_bracket"
                 leagues_to_fetch = []
                 for day_str in window_dates:
                     # ESPN also silently truncates CFB results to a fraction of
@@ -747,6 +755,7 @@ with tab_setup:
 
                 total_games_inserted = 0
                 skipped_no_line = 0
+                skipped_non_playoff = 0
                 earliest_kickoff_iso = None  # tracked below, for the default-lock-offset auto-insert
                 headers = {
                     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
@@ -770,6 +779,16 @@ with tab_setup:
                         # Target index array zero nodes safely
                         competitions = event.get("competitions", [{}])[0]
                         competitors = competitions.get("competitors", [])
+
+                        if _is_playoff_bracket and target_league["name"] == "CFB":
+                            _notes = competitions.get("notes") or []
+                            _is_cfp_game = any(
+                                "college football playoff" in (n.get("headline") or "").lower()
+                                for n in _notes if isinstance(n, dict)
+                            )
+                            if not _is_cfp_game:
+                                skipped_non_playoff += 1
+                                continue  # a same-day bowl/other FBS game, not part of the real bracket
 
                         # FIX: Safely read list array nodes for opening Vegas spreads
                         odds_array = competitions.get("odds", [])
@@ -884,9 +903,12 @@ with tab_setup:
                             "season_id": get_current_season_id(),
                         }).execute()
 
+                _skip_note = f"skipped {skipped_no_line} with no spread"
+                if _is_playoff_bracket:
+                    _skip_note += f", {skipped_non_playoff} non-playoff games"
                 st.success(
                     f"Success! Pulled {total_games_inserted} games with a posted line "
-                    f"(skipped {skipped_no_line} with no spread) from {start_date} to {end_date} into Week {target_week}!"
+                    f"({_skip_note}) from {start_date} to {end_date} into Week {target_week}!"
                 )
 
                 if total_games_inserted > 0:
