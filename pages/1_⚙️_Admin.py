@@ -982,13 +982,19 @@ with tab_setup:
             st.error("Validation Error: Please select both a start date and an end date on the calendar.")
         else:
             start_date, end_date = selected_range
-            existing_picks = supabase.table("picks").select("user_id").eq("week_number", int(active_week)).eq("season_id", get_current_season_id()).execute().data
+            existing_picks = supabase.table("picks").select("user_id, username").eq("week_number", int(active_week)).eq("season_id", get_current_season_id()).execute().data
             if existing_picks:
+                # One row per (player, game), not per player -- de-dupe down
+                # to the distinct players for both the count and the
+                # "who's locked in" list below. Falls back to the raw
+                # user_id for an old row saved before username was tracked.
+                _locked_players = sorted({p.get("username") or p["user_id"] for p in existing_picks})
                 st.session_state.pending_refetch = {
                     "week": int(active_week),
                     "start": start_date,
                     "end": end_date,
-                    "player_count": len(set(p["user_id"] for p in existing_picks)),
+                    "player_count": len(_locked_players),
+                    "players": _locked_players,
                 }
                 st.rerun()
             else:
@@ -1002,6 +1008,9 @@ with tab_setup:
             "it locked in, even if the number changes here. This only affects the spread shown to anyone who "
             "hasn't submitted yet."
         )
+        with st.expander(f"👥 Show the {pending['player_count']} player(s) who've locked in"):
+            for _name in pending.get("players", []):
+                st.write(f"- {_name}")
         col_go, col_cancel = st.columns(2)
         with col_go:
             if st.button("Yes, re-pull anyway", type="primary", key="confirm_refetch"):
