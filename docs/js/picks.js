@@ -563,7 +563,7 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
         </div>
       `).join("")}
 
-      <div class="hint" style="margin-top:14px;">Total games selected: <b>${count} / 7</b></div>
+      <div class="hint" style="margin-top:14px;">Total games selected: <b>${count} / ${requiredPickCount()}</b></div>
       </div><!-- /view-week -->
       ${isBracketLeague ? `<div id="view-bracket" style="${s.bracketView === "bracket" ? "" : "display:none;"}">${bracketDiagramHtml()}</div>` : ""}
     `;
