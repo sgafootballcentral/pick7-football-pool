@@ -2150,7 +2150,7 @@ async function openManagePlayersPanel() {
             season_id: state.currentSeason.id,
             user_id: playerId,
             active: nextActive,
-          });
+          }, { onConflict: "season_id,user_id" });
           const row = rows.find((r) => r.id === playerId);
           if (row) row.active = nextActive;
           if (playerId === state.user.id) state.playerSeasonActive = nextActive;
@@ -3333,7 +3333,7 @@ async function openAccountMenu() {
           season_id: state.currentSeason.id,
           user_id: state.user.id,
           active: nextActive,
-        });
+        }, { onConflict: "season_id,user_id" });
         state.playerSeasonActive = nextActive;
         menu.seasonMsg = nextActive ? "You're in!" : "You're sitting this season out.";
       } catch (err) {
