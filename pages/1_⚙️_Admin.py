@@ -1009,8 +1009,14 @@ with tab_setup:
             "hasn't submitted yet."
         )
         with st.expander(f"👥 Show the {pending['player_count']} player(s) who've locked in"):
-            for _name in pending.get("players", []):
-                st.write(f"- {_name}")
+            _full_name_by_username = {p["username"]: p.get("full_name") for p in get_league_players(CURRENT_LEAGUE_ID)}
+            st.dataframe(
+                [
+                    {"Display Name": _name, "Real Name": _full_name_by_username.get(_name) or "—"}
+                    for _name in pending.get("players", [])
+                ],
+                use_container_width=True, hide_index=True,
+            )
         col_go, col_cancel = st.columns(2)
         with col_go:
             if st.button("Yes, re-pull anyway", type="primary", key="confirm_refetch"):
