@@ -205,13 +205,24 @@ def get_league_players(supabase, league_id, order_by=None):
 
 
 def compute_pool_summary(season, players):
-    """Given a season row (buyin_amount/payout_mode/payout_pct_1/2/3) and
-    this league's roster (as returned by get_league_players, each with a
-    "paid" key), works out the pool's current total, what it'd be if
-    everyone paid, and the dollar amount each payout place is worth right
-    now. Returns None if this season isn't tracking a pool at all (no
-    buy-in amount set) -- callers should hide the pool box in that case
-    rather than show a $0 one.
+    """Given a season row (buyin_amount/payout_mode/payout_type_1/2/3/
+    payout_pct_1/2/3/payout_flat_1/2/3) and this league's roster (as
+    returned by get_league_players, each with a "paid" key), works out the
+    pool's current total, what it'd be if everyone paid, and the dollar
+    amount each payout place is worth both right now (against what's
+    actually collected) and at a full pool (against every player paying).
+    Returns None if this season isn't tracking a pool at all (no buy-in
+    amount set) -- callers should hide the pool box in that case rather
+    than show a $0 one.
+
+    Each place is independently either a straight percentage of the pool
+    or a flat dollar amount (payout_type_N) -- a flat place always pays
+    exactly that amount, even if the pool hasn't fully collected yet, and
+    the percentage places split 100% of whatever's left over after every
+    flat place's amount is subtracted, not 100% of the whole pool. A
+    season predating payout_type_N (every row before this feature) has
+    None there, which this treats as "pct" -- its existing payout_pct_N
+    values keep meaning exactly what they always did.
 
     Recomputed fresh from live data every call rather than stored anywhere,
     so it's always in sync with whoever's marked paid right now -- there's
@@ -234,23 +245,39 @@ def compute_pool_summary(season, players):
 
     mode = season.get("payout_mode") or "winner_take_all"
     if mode == "top_3":
-        places = [
-            ("1st", float(season.get("payout_pct_1") or 0)),
-            ("2nd", float(season.get("payout_pct_2") or 0)),
-            ("3rd", float(season.get("payout_pct_3") or 0)),
-        ]
+        place_indices = [("1st", 1), ("2nd", 2), ("3rd", 3)]
     elif mode == "top_2":
-        places = [
-            ("1st", float(season.get("payout_pct_1") or 0)),
-            ("2nd", float(season.get("payout_pct_2") or 0)),
-        ]
+        place_indices = [("1st", 1), ("2nd", 2)]
     else:
-        places = [("1st", 100.0)]
+        place_indices = [("1st", 1)]
 
-    # Each payout entry carries both the percentage and the dollar amount
-    # it's currently worth, so callers can show "1st: 75% ($600.00)"
-    # instead of just the dollar figure.
-    payouts = [(label, pct, round(collected * pct / 100, 2)) for label, pct in places]
+    place_defs = []
+    for label, idx in place_indices:
+        ptype = season.get(f"payout_type_{idx}") or "pct"
+        if ptype == "flat":
+            place_defs.append({"label": label, "type": "flat", "value": float(season.get(f"payout_flat_{idx}") or 0)})
+        else:
+            place_defs.append({"label": label, "type": "pct", "value": float(season.get(f"payout_pct_{idx}") or 0)})
+
+    # Validation lives with the caller (it's a UI concern -- warn, don't
+    # block), but both pieces it needs are computed once here: the total
+    # of just the percentage places (should add up to 100), and whether
+    # there are any percentage places to even check.
+    pct_total = sum(p["value"] for p in place_defs if p["type"] == "pct")
+    has_pct_places = any(p["type"] == "pct" for p in place_defs)
+    has_flat_places = any(p["type"] == "flat" for p in place_defs)
+
+    def payouts_for(pool_amount):
+        flat_total = sum(p["value"] for p in place_defs if p["type"] == "flat")
+        remainder = max(pool_amount - flat_total, 0.0)
+        out = []
+        for p in place_defs:
+            if p["type"] == "flat":
+                amt = round(p["value"], 2)
+            else:
+                amt = round(remainder * p["value"] / 100, 2)
+            out.append({"label": p["label"], "type": p["type"], "value": p["value"], "amount": amt})
+        return out
 
     return {
         "buyin": buyin,
@@ -260,8 +287,28 @@ def compute_pool_summary(season, players):
         "collected": collected,
         "target": target,
         "mode": mode,
-        "payouts": payouts,
+        # Each a list of {label, type ("pct"|"flat"), value, amount} --
+        # "now" is worth against collected, "full" against target.
+        "payouts_now": payouts_for(collected),
+        "payouts_full": payouts_for(target),
+        "pct_total": pct_total,
+        "has_pct_places": has_pct_places,
+        "has_flat_places": has_flat_places,
     }
+
+
+def format_payout_bits(payouts):
+    """Turns one of compute_pool_summary's payouts_now/payouts_full lists
+    into the "1st 70% ($35.00)  ·  2nd 30% ($15.00)" string shown on every
+    page with a pool breakdown -- a flat place reads "$100.00 flat"
+    instead, since its amount isn't a share of anything."""
+    bits = []
+    for p in payouts:
+        if p["type"] == "flat":
+            bits.append(f"{p['label']} ${p['value']:,.2f} flat")
+        else:
+            bits.append(f"{p['label']} {p['value']:g}% (${p['amount']:,.2f})")
+    return "  \u00b7  ".join(bits)
 
 
 # Tiebreaker chain: leagues.tiebreaker_rules is an ordered list of up to 3

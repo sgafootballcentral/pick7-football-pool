@@ -374,8 +374,8 @@ export function renderLeaderboard(el, { supabase, user, username, unreadDmSender
       // of the 1st-place amount, not the full amount twice over.
       let amountHtml = "";
       if (_poolSummary) {
-        const payoutEntry = _poolSummary.payouts.find(([label]) => label === ORDINAL_BY_PLACE[place]);
-        const amt = payoutEntry ? payoutEntry[2] : 0;
+        const payoutEntry = _poolSummary.payoutsNow.find((p) => p.label === ORDINAL_BY_PLACE[place]);
+        const amt = payoutEntry ? payoutEntry.amount : 0;
         if (amt > 0) {
           amountHtml = `<div class="podium-riser-amount">${fmtMoney(amt / players.length)}${tied ? " ea." : ""}</div>`;
         }

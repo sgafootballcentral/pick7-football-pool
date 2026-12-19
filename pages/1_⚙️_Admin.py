@@ -32,6 +32,7 @@ from shared import (
     get_league_players as _shared_get_league_players,
     fetch_all_rows as _shared_fetch_all_rows,
     compute_pool_summary,
+    format_payout_bits,
     md_hard_breaks,
     render_text_file_uploader,
     render_rules_pdf_manager,
@@ -107,6 +108,53 @@ def render_tiebreaker_picker(key_prefix, current_rules):
         chosen.append(picked_method)
         st.caption(TIEBREAKER_DESCRIPTIONS[picked_method])
     return chosen
+
+
+def _render_payout_place(label, key_prefix, default_type, default_pct, default_flat, fixed_pct=None):
+    """One payout place's %/flat-$ toggle plus its matching value input --
+    used for every place slot across all three payout modes so the three
+    don't each hand-roll their own copy. fixed_pct is winner-take-all's
+    single place: there's nothing to split among just one place, so a
+    percentage choice there skips the number input entirely and just
+    captions the fixed 100%, matching this app's behavior before flat
+    amounts existed. Returns (type, pct_value, flat_value) -- the one not
+    in use comes back as 0.0 rather than None, so callers can pass both
+    straight into compute_pool_summary/the RPC without extra branching."""
+    type_labels = {"pct": "%", "flat": "Flat $"}
+    type_keys = list(type_labels.keys())
+    type_choice_label = st.radio(
+        label, options=[type_labels[k] for k in type_keys],
+        index=type_keys.index(default_type) if default_type in type_keys else 0,
+        key=f"{key_prefix}_type", horizontal=True,
+    )
+    ptype = type_keys[[type_labels[k] for k in type_keys].index(type_choice_label)]
+    if ptype == "flat":
+        flat_val = st.number_input(
+            "Amount ($):", min_value=0.0, step=5.0, format="%.2f",
+            value=float(default_flat or 0), key=f"{key_prefix}_flat",
+        )
+        return ptype, 0.0, flat_val
+    if fixed_pct is not None:
+        st.caption(f"{fixed_pct:g}% — the entire pool.")
+        return ptype, fixed_pct, 0.0
+    pct_val = st.number_input(
+        "Percent:", min_value=0.0, max_value=100.0, step=1.0,
+        value=float(default_pct or 0), key=f"{key_prefix}_pct",
+    )
+    return ptype, pct_val, 0.0
+
+
+def _render_pct_total_caption(pct_total, has_pct_places):
+    """The "adds up to 100%" check now only concerns the percentage-type
+    places -- a flat place always pays its set amount regardless, so it's
+    not part of what needs to add to 100. Shows nothing when every active
+    place is flat (there's no percentage split left to validate). This is
+    a heads-up only, not a save-blocker -- see the Save Changes handler."""
+    if not has_pct_places:
+        return
+    (st.caption if abs(pct_total - 100) < 0.01 else st.warning)(
+        f"Percentage places add up to {pct_total:g}% of what's left after any flat amounts (needs to be 100%)."
+    )
 
 
 def is_global_super_admin(uid):
@@ -2573,15 +2621,16 @@ with tab_players:
 
     _pool_summary = compute_pool_summary(get_current_season(), get_league_players(CURRENT_LEAGUE_ID))
     if _pool_summary:
-        _pool_bits = "  ·  ".join(f"{label} {pct:g}% (${amt:,.2f})" for label, pct, amt in _pool_summary["payouts"])
+        _now_pool_bits = format_payout_bits(_pool_summary["payouts_now"])
+        _full_pool_bits = format_payout_bits(_pool_summary["payouts_full"])
         _free_play_note = (
             f" ({_pool_summary['free_play_count']} on a free play, not counted)"
             if _pool_summary["free_play_count"] else ""
         )
         st.info(
             f"💰 **${_pool_summary['collected']:,.2f}** in the pool right now "
-            f"({_pool_summary['paid_count']} of {_pool_summary['total_count']} paid){_free_play_note} — {_pool_bits}. "
-            f"Full pool if everyone pays: ${_pool_summary['target']:,.2f}. "
+            f"({_pool_summary['paid_count']} of {_pool_summary['total_count']} paid){_free_play_note} — {_now_pool_bits}.\n\n"
+            f"If everyone pays: **${_pool_summary['target']:,.2f}** total — {_full_pool_bits}.\n\n"
             "Change the buy-in or payout structure under the Leagues tab's Edit League panel."
         )
 
@@ -3728,72 +3777,113 @@ with tab_leagues:
             [_payout_mode_labels[k] for k in _payout_mode_keys].index(_edit_payout_mode_label)
         ]
 
+        # Each place is independently either a straight percentage of the
+        # pool or a flat dollar amount -- a flat place always pays exactly
+        # that amount, and the percentage places split 100% of whatever's
+        # left over after every flat place's amount is subtracted, not
+        # 100% of the whole pool. _render_payout_place handles one place
+        # at a time so all three modes share the same widget instead of
+        # each hand-rolling their own.
+        _edit_payout_type_2 = "pct"
         _edit_payout_pct_2 = None
+        _edit_payout_flat_2 = None
+        _edit_payout_type_3 = "pct"
         _edit_payout_pct_3 = None
+        _edit_payout_flat_3 = None
 
         if _edit_payout_mode == "winner_take_all":
-            _edit_payout_pct_1 = 100.0
-            _pct_total = 100.0
-            st.caption("1st place takes the entire pool.")
+            _p1_in_mode = _current_payout_mode == "winner_take_all"
+            _edit_payout_type_1, _edit_payout_pct_1, _edit_payout_flat_1 = _render_payout_place(
+                "1st place:", f"edit_league_place1_{CURRENT_LEAGUE_ID}",
+                (_edit_season.get("payout_type_1") or "pct") if _p1_in_mode else "pct",
+                float(_edit_season.get("payout_pct_1") or 100) if _p1_in_mode else 100.0,
+                float(_edit_season.get("payout_flat_1") or 0) if _p1_in_mode else 0.0,
+                fixed_pct=100.0,
+            )
+            _pct_total = _edit_payout_pct_1 if _edit_payout_type_1 == "pct" else 0.0
+            _has_pct_places = _edit_payout_type_1 == "pct"
         elif _edit_payout_mode == "top_2":
-            _pct1_default = float(_edit_season.get("payout_pct_1") or 70) if _current_payout_mode == "top_2" else 70.0
-            _pct2_default = float(_edit_season.get("payout_pct_2") or 30) if _current_payout_mode == "top_2" else 30.0
-            col_pct1, col_pct2 = st.columns(2)
-            with col_pct1:
-                _edit_payout_pct_1 = st.number_input(
-                    "1st place %:", min_value=0.0, max_value=100.0, value=_pct1_default, step=1.0,
-                    key=f"edit_league_pct1_{CURRENT_LEAGUE_ID}",
+            _p_in_mode = _current_payout_mode == "top_2"
+            col_p1, col_p2 = st.columns(2)
+            with col_p1:
+                _edit_payout_type_1, _edit_payout_pct_1, _edit_payout_flat_1 = _render_payout_place(
+                    "1st place:", f"edit_league_place1_{CURRENT_LEAGUE_ID}",
+                    (_edit_season.get("payout_type_1") or "pct") if _p_in_mode else "pct",
+                    float(_edit_season.get("payout_pct_1") or 70) if _p_in_mode else 70.0,
+                    float(_edit_season.get("payout_flat_1") or 0) if _p_in_mode else 0.0,
                 )
-            with col_pct2:
-                _edit_payout_pct_2 = st.number_input(
-                    "2nd place %:", min_value=0.0, max_value=100.0, value=_pct2_default, step=1.0,
-                    key=f"edit_league_pct2_{CURRENT_LEAGUE_ID}",
+            with col_p2:
+                _edit_payout_type_2, _edit_payout_pct_2, _edit_payout_flat_2 = _render_payout_place(
+                    "2nd place:", f"edit_league_place2_{CURRENT_LEAGUE_ID}",
+                    (_edit_season.get("payout_type_2") or "pct") if _p_in_mode else "pct",
+                    float(_edit_season.get("payout_pct_2") or 30) if _p_in_mode else 30.0,
+                    float(_edit_season.get("payout_flat_2") or 0) if _p_in_mode else 0.0,
                 )
-            _pct_total = _edit_payout_pct_1 + _edit_payout_pct_2
-            (st.caption if abs(_pct_total - 100) < 0.01 else st.warning)(f"Adds up to {_pct_total:g}% (needs to be 100%).")
+            _pct_total = sum(
+                v for t, v in [(_edit_payout_type_1, _edit_payout_pct_1), (_edit_payout_type_2, _edit_payout_pct_2)]
+                if t == "pct"
+            )
+            _has_pct_places = _edit_payout_type_1 == "pct" or _edit_payout_type_2 == "pct"
+            _render_pct_total_caption(_pct_total, _has_pct_places)
         else:
-            _has_top3_saved = _current_payout_mode == "top_3" and _edit_season.get("payout_pct_1") is not None
-            _pct1_default = float(_edit_season.get("payout_pct_1")) if _has_top3_saved else 75.0
-            _pct2_default = float(_edit_season.get("payout_pct_2") or 0) if _has_top3_saved else 18.75
-            _pct3_default = float(_edit_season.get("payout_pct_3") or 0) if _has_top3_saved else 6.25
-            col_pct1, col_pct2, col_pct3 = st.columns(3)
-            with col_pct1:
-                _edit_payout_pct_1 = st.number_input(
-                    "1st place %:", min_value=0.0, max_value=100.0, value=_pct1_default, step=1.0,
-                    key=f"edit_league_pct1_{CURRENT_LEAGUE_ID}",
+            _p_in_mode = _current_payout_mode == "top_3"
+            _has_top3_saved = _p_in_mode and _edit_season.get("payout_pct_1") is not None
+            col_p1, col_p2, col_p3 = st.columns(3)
+            with col_p1:
+                _edit_payout_type_1, _edit_payout_pct_1, _edit_payout_flat_1 = _render_payout_place(
+                    "1st place:", f"edit_league_place1_{CURRENT_LEAGUE_ID}",
+                    (_edit_season.get("payout_type_1") or "pct") if _p_in_mode else "pct",
+                    float(_edit_season.get("payout_pct_1")) if _has_top3_saved else 75.0,
+                    float(_edit_season.get("payout_flat_1") or 0) if _p_in_mode else 0.0,
                 )
-            with col_pct2:
-                _edit_payout_pct_2 = st.number_input(
-                    "2nd place %:", min_value=0.0, max_value=100.0, value=_pct2_default, step=1.0,
-                    key=f"edit_league_pct2_{CURRENT_LEAGUE_ID}",
+            with col_p2:
+                _edit_payout_type_2, _edit_payout_pct_2, _edit_payout_flat_2 = _render_payout_place(
+                    "2nd place:", f"edit_league_place2_{CURRENT_LEAGUE_ID}",
+                    (_edit_season.get("payout_type_2") or "pct") if _p_in_mode else "pct",
+                    float(_edit_season.get("payout_pct_2") or 0) if _has_top3_saved else 18.75,
+                    float(_edit_season.get("payout_flat_2") or 0) if _p_in_mode else 0.0,
                 )
-            with col_pct3:
-                _edit_payout_pct_3 = st.number_input(
-                    "3rd place %:", min_value=0.0, max_value=100.0, value=_pct3_default, step=1.0,
-                    key=f"edit_league_pct3_{CURRENT_LEAGUE_ID}",
+            with col_p3:
+                _edit_payout_type_3, _edit_payout_pct_3, _edit_payout_flat_3 = _render_payout_place(
+                    "3rd place:", f"edit_league_place3_{CURRENT_LEAGUE_ID}",
+                    (_edit_season.get("payout_type_3") or "pct") if _p_in_mode else "pct",
+                    float(_edit_season.get("payout_pct_3") or 0) if _has_top3_saved else 6.25,
+                    float(_edit_season.get("payout_flat_3") or 0) if _p_in_mode else 0.0,
                 )
-            _pct_total = _edit_payout_pct_1 + _edit_payout_pct_2 + _edit_payout_pct_3
-            (st.caption if abs(_pct_total - 100) < 0.01 else st.warning)(f"Adds up to {_pct_total:g}% (needs to be 100%).")
+            _pct_total = sum(
+                v for t, v in [
+                    (_edit_payout_type_1, _edit_payout_pct_1),
+                    (_edit_payout_type_2, _edit_payout_pct_2),
+                    (_edit_payout_type_3, _edit_payout_pct_3),
+                ]
+                if t == "pct"
+            )
+            _has_pct_places = "pct" in (_edit_payout_type_1, _edit_payout_type_2, _edit_payout_type_3)
+            _render_pct_total_caption(_pct_total, _has_pct_places)
 
         if _edit_buyin > 0:
             _edit_pool_preview = compute_pool_summary(
                 {
                     "buyin_amount": _edit_buyin, "payout_mode": _edit_payout_mode,
-                    "payout_pct_1": _edit_payout_pct_1, "payout_pct_2": _edit_payout_pct_2,
-                    "payout_pct_3": _edit_payout_pct_3,
+                    "payout_type_1": _edit_payout_type_1, "payout_type_2": _edit_payout_type_2, "payout_type_3": _edit_payout_type_3,
+                    "payout_pct_1": _edit_payout_pct_1, "payout_pct_2": _edit_payout_pct_2, "payout_pct_3": _edit_payout_pct_3,
+                    "payout_flat_1": _edit_payout_flat_1, "payout_flat_2": _edit_payout_flat_2, "payout_flat_3": _edit_payout_flat_3,
                 },
                 get_league_players(CURRENT_LEAGUE_ID),
             )
             if _edit_pool_preview:
-                _preview_bits = ", ".join(f"{label} {pct:g}% (${amt:,.2f})" for label, pct, amt in _edit_pool_preview["payouts"])
+                _preview_now_bits = format_payout_bits(_edit_pool_preview["payouts_now"])
+                _preview_full_bits = format_payout_bits(_edit_pool_preview["payouts_full"])
                 _preview_free_note = (
                     f" ({_edit_pool_preview['free_play_count']} on a free play, not counted)"
                     if _edit_pool_preview["free_play_count"] else ""
                 )
                 st.caption(
                     f"Right now: **${_edit_pool_preview['collected']:,.2f}** collected "
-                    f"({_edit_pool_preview['paid_count']} of {_edit_pool_preview['total_count']} paid){_preview_free_note} → {_preview_bits}. "
-                    f"Full pool if everyone pays: ${_edit_pool_preview['target']:,.2f}."
+                    f"({_edit_pool_preview['paid_count']} of {_edit_pool_preview['total_count']} paid){_preview_free_note} → {_preview_now_bits}."
+                )
+                st.caption(
+                    f"If everyone pays: **${_edit_pool_preview['target']:,.2f}** total → {_preview_full_bits}."
                 )
 
         st.markdown("**🏆 Tiebreaker (season-end)**")
@@ -3827,8 +3917,6 @@ with tab_leagues:
                 st.error("Pick at least one league to sync games from.")
             elif _lock_offset_str_stripped and not _lock_offset_str_stripped.lstrip("-").isdigit():
                 st.error("Default pick-lock must be a whole number of minutes.")
-            elif _edit_buyin > 0 and abs(_pct_total - 100) > 0.5:
-                st.error("Payout percentages must add up to 100%.")
             else:
                 if _lock_offset_str_stripped:
                     _edit_lock_offset_minutes = int(_lock_offset_str_stripped)
@@ -3849,9 +3937,15 @@ with tab_leagues:
                         "p_tiebreaker_rules": _edit_tiebreaker_rules,
                         "p_buyin_amount": float(_edit_buyin) if _edit_buyin > 0 else None,
                         "p_payout_mode": _edit_payout_mode,
-                        "p_payout_pct_1": float(_edit_payout_pct_1),
+                        "p_payout_type_1": _edit_payout_type_1,
+                        "p_payout_type_2": _edit_payout_type_2,
+                        "p_payout_type_3": _edit_payout_type_3,
+                        "p_payout_pct_1": float(_edit_payout_pct_1) if _edit_payout_pct_1 is not None else None,
                         "p_payout_pct_2": float(_edit_payout_pct_2) if _edit_payout_pct_2 is not None else None,
                         "p_payout_pct_3": float(_edit_payout_pct_3) if _edit_payout_pct_3 is not None else None,
+                        "p_payout_flat_1": float(_edit_payout_flat_1) if _edit_payout_flat_1 is not None else None,
+                        "p_payout_flat_2": float(_edit_payout_flat_2) if _edit_payout_flat_2 is not None else None,
+                        "p_payout_flat_3": float(_edit_payout_flat_3) if _edit_payout_flat_3 is not None else None,
                         "p_league_format": _edit_league_format,
                         "p_grading_method": _edit_grading_method,
                     }).execute()

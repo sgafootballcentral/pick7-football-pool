@@ -30,6 +30,7 @@ from shared import (
     get_league_players as _shared_get_league_players,
     fetch_all_rows as _shared_fetch_all_rows,
     compute_pool_summary,
+    format_payout_bits,
 )
 
 SUPABASE_URL = st.secrets.get("SUPABASE_URL")
@@ -290,15 +291,16 @@ st.write("Running tab of each participant's record week over week.")
 # tracking a pool (no buy-in amount set for the current season).
 _pool_summary = compute_pool_summary(get_current_season(), get_league_players(CURRENT_LEAGUE_ID))
 if _pool_summary:
-    _pool_bits = "  ·  ".join(f"{label} {pct:g}% (${amt:,.2f})" for label, pct, amt in _pool_summary["payouts"])
+    _now_pool_bits = format_payout_bits(_pool_summary["payouts_now"])
+    _full_pool_bits = format_payout_bits(_pool_summary["payouts_full"])
     _lb_free_play_note = (
         f" ({_pool_summary['free_play_count']} on a free play, not counted)"
         if _pool_summary["free_play_count"] else ""
     )
     st.info(
-        f"💰 **${_pool_summary['collected']:,.2f}** in the pool "
-        f"({_pool_summary['paid_count']} of {_pool_summary['total_count']} paid){_lb_free_play_note} — {_pool_bits}. "
-        f"Full pool if everyone pays: ${_pool_summary['target']:,.2f}."
+        f"💰 **${_pool_summary['collected']:,.2f}** in the pool right now "
+        f"({_pool_summary['paid_count']} of {_pool_summary['total_count']} paid){_lb_free_play_note} — {_now_pool_bits}.\n\n"
+        f"If everyone pays: **${_pool_summary['target']:,.2f}** total — {_full_pool_bits}."
     )
 
 # Refresh controls, same idea as the main app page -- available to everyone,

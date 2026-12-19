@@ -23,6 +23,7 @@ from shared import (
     is_global_super_admin as _shared_is_global_super_admin,
     get_league_players as _shared_get_league_players,
     compute_pool_summary,
+    format_payout_bits,
     derive_home_away_names,
     md_hard_breaks,
     render_text_file_uploader,
@@ -197,16 +198,19 @@ if not _has_custom_rules:
 
         _pool_summary = compute_pool_summary(season, get_league_players(CURRENT_LEAGUE_ID))
         if _pool_summary:
-            _bits = "  ·  ".join(f"{label} {pct:g}% (${amt:,.2f})" for label, pct, amt in _pool_summary["payouts"])
+            _now_bits = format_payout_bits(_pool_summary["payouts_now"])
+            _full_bits = format_payout_bits(_pool_summary["payouts_full"])
             _free_note = (
                 f" ({_pool_summary['free_play_count']} on a free play, not counted)"
                 if _pool_summary["free_play_count"] else ""
             )
+            st.write(f"💰 **Pool:** ${_pool_summary['buyin']:,.2f} buy-in per player.")
             st.write(
-                f"💰 **Pool:** ${_pool_summary['buyin']:,.2f} buy-in per player. Right now: "
-                f"**${_pool_summary['collected']:,.2f}** collected ({_pool_summary['paid_count']} of "
-                f"{_pool_summary['total_count']} paid){_free_note} → {_bits}. Full pool if everyone pays: "
-                f"${_pool_summary['target']:,.2f}."
+                f"Right now: **${_pool_summary['collected']:,.2f}** collected ({_pool_summary['paid_count']} of "
+                f"{_pool_summary['total_count']} paid){_free_note} → {_now_bits}."
+            )
+            st.write(
+                f"If everyone pays: **${_pool_summary['target']:,.2f}** total → {_full_bits}."
             )
         else:
             st.write("💰 **Pool:** This league isn't tracking a pool/payout.")

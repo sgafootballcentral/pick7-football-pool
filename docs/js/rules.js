@@ -61,24 +61,60 @@ export function computePoolSummary(season, players) {
   const target = round2(buyin * totalCount);
 
   const mode = season.payout_mode || "winner_take_all";
-  let places;
-  if (mode === "top_3") {
-    places = [
-      ["1st", Number(season.payout_pct_1) || 0],
-      ["2nd", Number(season.payout_pct_2) || 0],
-      ["3rd", Number(season.payout_pct_3) || 0],
-    ];
-  } else if (mode === "top_2") {
-    places = [
-      ["1st", Number(season.payout_pct_1) || 0],
-      ["2nd", Number(season.payout_pct_2) || 0],
-    ];
-  } else {
-    places = [["1st", 100]];
-  }
-  const payouts = places.map(([label, pct]) => [label, pct, round2((collected * pct) / 100)]);
+  let placeIndices;
+  if (mode === "top_3") placeIndices = [["1st", 1], ["2nd", 2], ["3rd", 3]];
+  else if (mode === "top_2") placeIndices = [["1st", 1], ["2nd", 2]];
+  else placeIndices = [["1st", 1]];
 
-  return { buyin, paidCount, totalCount, freePlayCount, collected, target, mode, payouts };
+  // Each place is independently either a straight percentage of the pool
+  // or a flat dollar amount (payout_type_N) -- mirrors shared.py's
+  // compute_pool_summary exactly, payout_type_N missing/null (every
+  // season predating this feature) defaults to "pct".
+  const placeDefs = placeIndices.map(([label, idx]) => {
+    const ptype = season[`payout_type_${idx}`] || "pct";
+    if (ptype === "flat") {
+      return { label, type: "flat", value: Number(season[`payout_flat_${idx}`]) || 0 };
+    }
+    return { label, type: "pct", value: Number(season[`payout_pct_${idx}`]) || 0 };
+  });
+
+  const pctTotal = placeDefs.filter((p) => p.type === "pct").reduce((sum, p) => sum + p.value, 0);
+  const hasPctPlaces = placeDefs.some((p) => p.type === "pct");
+  const hasFlatPlaces = placeDefs.some((p) => p.type === "flat");
+
+  // A flat place always pays exactly its set amount; the percentage
+  // places split 100% of whatever's left after every flat place's amount
+  // is subtracted -- not 100% of the whole pool.
+  function payoutsFor(poolAmount) {
+    const flatTotal = placeDefs.filter((p) => p.type === "flat").reduce((sum, p) => sum + p.value, 0);
+    const remainder = Math.max(poolAmount - flatTotal, 0);
+    return placeDefs.map((p) => {
+      const amt = p.type === "flat" ? round2(p.value) : round2((remainder * p.value) / 100);
+      return { label: p.label, type: p.type, value: p.value, amount: amt };
+    });
+  }
+
+  return {
+    buyin, paidCount, totalCount, freePlayCount, collected, target, mode,
+    // Each a list of {label, type ("pct"|"flat"), value, amount} -- "Now"
+    // is worth against collected, "Full" against target (full pool).
+    payoutsNow: payoutsFor(collected),
+    payoutsFull: payoutsFor(target),
+    pctTotal, hasPctPlaces, hasFlatPlaces,
+  };
+}
+
+// Turns one of computePoolSummary's payoutsNow/payoutsFull lists into the
+// "1st 70% ($35.00)  \u00b7  2nd 30% ($15.00)" string shown on every page
+// with a pool breakdown -- mirrors shared.py's format_payout_bits exactly.
+// A flat place reads "$100.00 flat" instead, since its amount isn't a
+// share of anything.
+export function formatPayoutBits(payouts) {
+  return payouts.map((p) => (
+    p.type === "flat"
+      ? `${p.label} ${fmtMoney(p.value)} flat`
+      : `${p.label} ${fmtPct(p.value)}% (${fmtMoney(p.amount)})`
+  )).join("  \u00b7  ");
 }
 
 export function renderRulesNotices(el, { supabase, user, isAdmin, isSuperAdmin, currentLeague }) {
@@ -130,10 +166,12 @@ export function renderRulesNotices(el, { supabase, user, isAdmin, isSuperAdmin, 
     const summary = computePoolSummary(s.season, s.players);
     let poolLine;
     if (summary) {
-      const bits = summary.payouts.map(([label, pct, amt]) => `${label} ${fmtPct(pct)}% (${fmtMoney(amt)})`).join("  ·  ");
+      const nowBits = formatPayoutBits(summary.payoutsNow);
+      const fullBits = formatPayoutBits(summary.payoutsFull);
       const freeNote = summary.freePlayCount ? ` (${summary.freePlayCount} on a free play, not counted)` : "";
-      poolLine = `\u{1F4B0} <b>Pool:</b> ${fmtMoney(summary.buyin)} buy-in per player. Right now: <b>${fmtMoney(summary.collected)}</b> collected ` +
-        `(${summary.paidCount} of ${summary.totalCount} paid)${freeNote} → ${bits}. Full pool if everyone pays: ${fmtMoney(summary.target)}.`;
+      poolLine = `\u{1F4B0} <b>Pool:</b> ${fmtMoney(summary.buyin)} buy-in per player.<br>` +
+        `Right now: <b>${fmtMoney(summary.collected)}</b> collected (${summary.paidCount} of ${summary.totalCount} paid)${freeNote} → ${nowBits}.<br>` +
+        `If everyone pays: <b>${fmtMoney(summary.target)}</b> total → ${fullBits}.`;
     } else {
       poolLine = `\u{1F4B0} <b>Pool:</b> This league isn't tracking a pool/payout.`;
     }
