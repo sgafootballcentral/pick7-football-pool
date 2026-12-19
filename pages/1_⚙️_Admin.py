@@ -2660,6 +2660,7 @@ with tab_players:
                 [
                     {
                         "Player": p["username"],
+                        "Real Name": p.get("full_name") or "—",
                         "Paid?": _paid_label(p),
                         "Payment Method": _payment_method_label(p),
                     }
@@ -2690,6 +2691,8 @@ with tab_players:
 
                 with col1:
                     st.write(p["username"])
+                    if p.get("full_name"):
+                        st.caption(p["full_name"])
                 with col2:
                     paid_checked = st.checkbox("Paid?", value=bool(p.get("paid")), key=f"paid_{pid}", label_visibility="collapsed")
                 with col3:

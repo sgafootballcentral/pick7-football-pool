@@ -2126,7 +2126,7 @@ async function openManagePlayersPanel() {
               <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 0; border-bottom:1px solid var(--border, #2a2a2a);">
                 <label style="display:flex; align-items:center; gap:10px; flex:1; min-width:0; cursor:pointer;">
                   <input type="checkbox" data-player-id="${escapeHtml(r.id)}" ${r.active ? "checked" : ""}>
-                  <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(r.username || "(no name)")}</span>
+                  <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(r.username || "(no name)")}${r.full_name ? ` <span class="hint" style="font-weight:400;">(${escapeHtml(r.full_name)})</span>` : ""}</span>
                 </label>
                 ${state.isSuperAdmin ? `
                   <button class="btn btn-secondary" data-toggle-admin-id="${escapeHtml(r.id)}" style="width:auto; flex:none; padding:5px 10px; font-size:0.74rem;">
@@ -2185,14 +2185,14 @@ async function openManagePlayersPanel() {
 
   try {
     const [{ data: memberRows }, { data: seasonRows }] = await Promise.all([
-      supabase.from("league_members").select("role, players(id, username)").eq("league_id", state.currentLeague.id),
+      supabase.from("league_members").select("role, players(id, username, full_name)").eq("league_id", state.currentLeague.id),
       supabase.from("player_seasons").select("user_id, active").eq("season_id", state.currentSeason.id),
     ]);
     const activeByUser = {};
     for (const r of seasonRows || []) activeByUser[r.user_id] = r.active;
     rows = (memberRows || [])
       .filter((m) => m.players)
-      .map((m) => ({ id: m.players.id, username: m.players.username, role: m.role, active: activeByUser[m.players.id] !== false }))
+      .map((m) => ({ id: m.players.id, username: m.players.username, full_name: m.players.full_name, role: m.role, active: activeByUser[m.players.id] !== false }))
       .sort((a, b) => (a.username || "").localeCompare(b.username || ""));
   } catch (err) {
     msg = "Couldn't load players: " + (err.message || err);
