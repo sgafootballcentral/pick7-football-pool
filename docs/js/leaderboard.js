@@ -852,7 +852,7 @@ export function renderLeaderboard(el, { supabase, user, username, unreadDmSender
   (async function init() {
     try {
       const [{ data: seasons }, { data: memberRows }] = await Promise.all([
-        supabase.from("seasons").select("id, year, label, season_weeks, buyin_amount, payout_mode, payout_pct_1, payout_pct_2, payout_pct_3").order("year", { ascending: false }),
+        supabase.from("seasons").select("id, year, label, season_weeks, buyin_amount, payout_mode, payout_pct_1, payout_pct_2, payout_pct_3, payout_type_1, payout_type_2, payout_type_3, payout_flat_1, payout_flat_2, payout_flat_3").order("year", { ascending: false }),
         supabase.from("league_members").select("paid, free_play").eq("league_id", currentLeague.id),
       ]);
       s.seasons = seasons || [];
