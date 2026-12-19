@@ -2162,8 +2162,15 @@ with tab_grading:
                     # INSERT side of an upsert even when ON CONFLICT ends up doing
                     # an UPDATE instead, so a partial payload here (e.g. missing
                     # game_id) would fail the whole batch.
+                    # g, stripped of "id" -- games.id is a GENERATED
+                    # ALWAYS identity column, so Postgres rejects any
+                    # upsert whose INSERT side names it explicitly (even
+                    # though the ON CONFLICT path would only ever UPDATE
+                    # an existing row). on_conflict="game_id" below
+                    # targets the table's real natural key instead.
+                    g_no_id = {k: v for k, v in g.items() if k != "id"}
                     games_to_upsert.append({
-                        **g,
+                        **g_no_id,
                         "status": "final",
                         "winning_team": winning_team,
                         "home_score": home_score,
@@ -2205,8 +2212,11 @@ with tab_grading:
                         picked_favorite = p.get("selected_team") == g.get("favorite_team")
                         player_margin = pick_margin if picked_favorite else -pick_margin
 
+                        # Same identity-column fix as g_no_id above --
+                        # picks.id is GENERATED ALWAYS too.
+                        p_no_id = {k: v for k, v in p.items() if k != "id"}
                         picks_to_upsert.append({
-                            **p,
+                            **p_no_id,
                             "result": "win" if p.get("selected_team") == pick_winning_team else "loss",
                             "margin": player_margin,
                         })
@@ -2214,13 +2224,13 @@ with tab_grading:
                     graded_count += 1
 
                 if games_to_upsert:
-                    supabase.table("games").upsert(games_to_upsert).execute()
+                    supabase.table("games").upsert(games_to_upsert, on_conflict="game_id").execute()
                 if picks_to_upsert:
                     # Full rows (picks_by_game_id came from a select("*")
                     # a few lines up), not just the changed fields -- same
                     # NOT-NULL-on-every-INSERT-column reason games_to_upsert
                     # above spreads the full row in too.
-                    supabase.table("picks").upsert(picks_to_upsert).execute()
+                    supabase.table("picks").upsert(picks_to_upsert, on_conflict="user_id,week_number,game_id").execute()
 
             st.success(
                 f"Graded {graded_count} newly-final game(s) for Week {grade_week_num}. "
@@ -2279,7 +2289,11 @@ with tab_grading:
                         _rpm_pick_margin = (_rpm_fav_score + _rpm_spread_num) - _rpm_und_score
                         _rpm_picked_favorite = p.get("selected_team") == g.get("favorite_team")
                         _rpm_player_margin = _rpm_pick_margin if _rpm_picked_favorite else -_rpm_pick_margin
-                        _rpm_updates.append({**p, "margin": _rpm_player_margin})
+                        # Same identity-column fix as the grading loop above --
+                        # picks.id is GENERATED ALWAYS, so "id" can't ride
+                        # along in an upsert's INSERT side.
+                        _rpm_p_no_id = {k: v for k, v in p.items() if k != "id"}
+                        _rpm_updates.append({**_rpm_p_no_id, "margin": _rpm_player_margin})
 
                     if _rpm_updates:
                         # Chunked -- a single upsert call with a whole
@@ -2288,7 +2302,9 @@ with tab_grading:
                         # lot of players.
                         _rpm_chunk_size = 500
                         for i in range(0, len(_rpm_updates), _rpm_chunk_size):
-                            supabase.table("picks").upsert(_rpm_updates[i:i + _rpm_chunk_size]).execute()
+                            supabase.table("picks").upsert(
+                                _rpm_updates[i:i + _rpm_chunk_size], on_conflict="user_id,week_number,game_id"
+                            ).execute()
                     st.success(f"Recomputed margin for {len(_rpm_updates)} graded pick(s).")
 
     st.write("---")

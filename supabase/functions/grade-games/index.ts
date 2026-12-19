@@ -317,8 +317,14 @@ Deno.serve(async (req) => {
       // INSERT side of an upsert even when ON CONFLICT ends up doing an
       // UPDATE instead, so a partial payload here (e.g. missing league_id)
       // would fail the whole batch. Mirrors Admin.py's games_to_upsert.
+      // id is stripped before this upsert -- games.id is a
+      // GENERATED ALWAYS identity column, so Postgres rejects any
+      // upsert whose INSERT side names it explicitly (even though the
+      // ON CONFLICT path would only ever UPDATE an existing row).
+      // onConflict targets the table's real natural key instead.
+      const { id: _gameRowId, ...gameFieldsNoId } = g;
       gamesToUpsert.push({
-        ...g,
+        ...gameFieldsNoId,
         status: "final",
         winning_team: winningTeam,
         home_score,
@@ -356,7 +362,10 @@ Deno.serve(async (req) => {
         // Full row (picksByGameId came from a select("*") a few lines
         // up), not just the changed fields -- same NOT-NULL-on-every-
         // INSERT-column reason gamesToUpsert above spreads the full row.
-        picksToUpsert.push({ ...p, result: pickResult, margin: playerMargin });
+        // Same identity-column fix as gamesToUpsert above -- picks.id
+        // is GENERATED ALWAYS too.
+        const { id: _pickRowId, ...pickFieldsNoId } = p;
+        picksToUpsert.push({ ...pickFieldsNoId, result: pickResult, margin: playerMargin });
       }
 
       gameLabels.push(`${g.favorite_team} vs ${g.underdog_team} (Week ${g.week_number})`);
@@ -372,7 +381,7 @@ Deno.serve(async (req) => {
     let gradedCount = 0;
     const gradedGames: string[] = [];
     if (gamesToUpsert.length > 0) {
-      const { error: gamesUpsertErr } = await supabase.from("games").upsert(gamesToUpsert);
+      const { error: gamesUpsertErr } = await supabase.from("games").upsert(gamesToUpsert, { onConflict: "game_id" });
       if (gamesUpsertErr) {
         warnings.push(
           `games upsert failed, none of this run's ${gamesToUpsert.length} finished game(s) were saved: ${gamesUpsertErr.message}`,
@@ -383,7 +392,7 @@ Deno.serve(async (req) => {
       }
     }
     if (picksToUpsert.length > 0) {
-      const { error: picksUpsertErr } = await supabase.from("picks").upsert(picksToUpsert);
+      const { error: picksUpsertErr } = await supabase.from("picks").upsert(picksToUpsert, { onConflict: "user_id,week_number,game_id" });
       if (picksUpsertErr) {
         warnings.push(`picks upsert failed: ${picksUpsertErr.message}`);
       }
