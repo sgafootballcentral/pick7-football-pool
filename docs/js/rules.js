@@ -90,7 +90,11 @@ export function computePoolSummary(season, players) {
     const remainder = Math.max(poolAmount - flatTotal, 0);
     return placeDefs.map((p) => {
       const amt = p.type === "flat" ? round2(p.value) : round2((remainder * p.value) / 100);
-      return { label: p.label, type: p.type, value: p.value, amount: amt };
+      // For a flat place, also work out what share of this pool amount
+      // it actually comes to -- omitted when the pool is $0, since a
+      // share of nothing isn't meaningful.
+      const pctOfPool = p.type === "flat" && poolAmount > 0 ? Math.round((amt / poolAmount) * 1000) / 10 : null;
+      return { label: p.label, type: p.type, value: p.value, amount: amt, pctOfPool };
     });
   }
 
@@ -112,7 +116,7 @@ export function computePoolSummary(season, players) {
 export function formatPayoutBits(payouts) {
   return payouts.map((p) => (
     p.type === "flat"
-      ? `${p.label} ${fmtMoney(p.value)} flat`
+      ? `${p.label} ${fmtMoney(p.value)} flat${p.pctOfPool != null ? ` (${fmtPct(p.pctOfPool)}%)` : ""}`
       : `${p.label} ${fmtPct(p.value)}% (${fmtMoney(p.amount)})`
   )).join("  \u00b7  ");
 }

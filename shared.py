@@ -276,7 +276,15 @@ def compute_pool_summary(season, players):
                 amt = round(p["value"], 2)
             else:
                 amt = round(remainder * p["value"] / 100, 2)
-            out.append({"label": p["label"], "type": p["type"], "value": p["value"], "amount": amt})
+            # For a flat place, also work out what share of this pool
+            # amount it actually comes to -- e.g. a $100 flat payout is
+            # worth telling someone is "20%" of a $500 pool. Only
+            # meaningful once there's a nonzero pool to compare against.
+            pct_of_pool = round(amt / pool_amount * 100, 1) if p["type"] == "flat" and pool_amount > 0 else None
+            out.append({
+                "label": p["label"], "type": p["type"], "value": p["value"], "amount": amt,
+                "pct_of_pool": pct_of_pool,
+            })
         return out
 
     return {
@@ -300,12 +308,15 @@ def compute_pool_summary(season, players):
 def format_payout_bits(payouts):
     """Turns one of compute_pool_summary's payouts_now/payouts_full lists
     into the "1st 70% ($35.00)  ·  2nd 30% ($15.00)" string shown on every
-    page with a pool breakdown -- a flat place reads "$100.00 flat"
-    instead, since its amount isn't a share of anything."""
+    page with a pool breakdown -- a flat place reads "$100.00 flat (20%)"
+    instead, showing what share of this pool amount that flat dollar
+    figure actually comes to (omitted when the pool is $0, since a share
+    of nothing isn't meaningful)."""
     bits = []
     for p in payouts:
         if p["type"] == "flat":
-            bits.append(f"{p['label']} ${p['value']:,.2f} flat")
+            pct_bit = f" ({p['pct_of_pool']:g}%)" if p.get("pct_of_pool") is not None else ""
+            bits.append(f"{p['label']} ${p['value']:,.2f} flat{pct_bit}")
         else:
             bits.append(f"{p['label']} {p['value']:g}% (${p['amount']:,.2f})")
     return "  \u00b7  ".join(bits)
