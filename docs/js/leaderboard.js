@@ -1,5 +1,6 @@
 import { escapeHtml, avatarInnerHtml, fetchAvatarsByUsername, fetchLiveScores, openGameDetailModal, weekPickRowHtml } from "./app.js";
 import { getSharedWeek, setSharedWeek } from "./weekState.js";
+import { computePoolSummary, fmtMoney } from "./rules.js";
 
 const MEDALS = { 1: "\u{1F947}", 2: "\u{1F948}", 3: "\u{1F949}" };
 
@@ -146,6 +147,7 @@ export function renderLeaderboard(el, { supabase, user, username, unreadDmSender
   const s = {
     loading: true, error: "", picksData: [], avatars: {}, selectedWeek: getSharedWeek() || 1,
     seasons: [], selectedSeasonId: currentSeason?.id ?? null,
+    poolPlayers: [], // league_members.select("paid, free_play") for this league -- loaded once in init(), not season-scoped
     profile: null, // { userId, username } when the profile sheet is open
     dm: null, // { otherId, otherUsername, messages, loading } when a DM thread is open
     tiebreakerRules: [], // this league's leagues.tiebreaker_rules, refreshed by loadStandings()
@@ -288,6 +290,12 @@ export function renderLeaderboard(el, { supabase, user, username, unreadDmSender
     // in s.seasons yet (e.g. still loading) or predates this column.
     const _selectedSeasonRow = s.seasons.find((se) => se.id === s.selectedSeasonId);
     const _weekRangeLength = _selectedSeasonRow?.season_weeks ?? currentSeason?.season_weeks ?? 16;
+    // Read-only here (unlike the Payment Status / Rules pages, there is no
+    // edit control) -- just how much is collected and what each podium
+    // place is worth, split evenly across a tie. Null when this league/
+    // season isn't tracking a pool at all (no buy-in set), same "hide it"
+    // signal those other pages use.
+    const _poolSummary = computePoolSummary(_selectedSeasonRow, s.poolPlayers);
     const weekOptions = Array.from({ length: _weekRangeLength }, (_, i) => i + 1);
 
     // The podium is for actual places 1, 2 and 3 ONLY -- never "whichever
@@ -361,33 +369,51 @@ export function renderLeaderboard(el, { supabase, user, username, unreadDmSender
       const medal = MEDALS[place];
       const tied = players.length > 1;
       const tierClass = tied ? `${tier} podium-tied` : tier;
+      // A tie splits that place's payout evenly across however many
+      // players share it -- e.g. two players tied for 1st each get half
+      // of the 1st-place amount, not the full amount twice over.
+      let amountHtml = "";
+      if (_poolSummary) {
+        const payoutEntry = _poolSummary.payouts.find(([label]) => label === ORDINAL_BY_PLACE[place]);
+        const amt = payoutEntry ? payoutEntry[2] : 0;
+        if (amt > 0) {
+          amountHtml = `<div class="podium-riser-amount">${fmtMoney(amt / players.length)}${tied ? " ea." : ""}</div>`;
+        }
+      }
       return `
         <div class="podium-item ${tierClass}">
           <div class="podium-rank-badge">${medal} ${ORDINAL_BY_PLACE[place]}</div>
           <div class="podium-players-stack">
             ${players.map((r) => podiumPlayerHtml(r, tied)).join("")}
           </div>
-          <div class="podium-riser">${place}</div>
+          <div class="podium-riser">
+            <div class="podium-riser-num">${place}</div>
+            ${amountHtml}
+          </div>
         </div>
       `;
     }
 
     el.innerHTML = `
       <h2>\u{1F3C6} League Standings</h2>
-      ${s.seasons.length > 1 ? `
-        <div class="week-select-row">
-          <label class="hint" style="white-space:nowrap;">Season:</label>
-          <select id="lb-season-select">
-            ${s.seasons.map((se) => `<option value="${se.id}" ${se.id === s.selectedSeasonId ? "selected" : ""}>${escapeHtml(se.label)}</option>`).join("")}
+      <div class="lb-selectors-row">
+        ${s.seasons.length > 1 ? `
+          <div class="lb-select-group">
+            <label class="hint" style="white-space:nowrap;">Season:</label>
+            <select id="lb-season-select">
+              ${s.seasons.map((se) => `<option value="${se.id}" ${se.id === s.selectedSeasonId ? "selected" : ""}>${escapeHtml(se.label)}</option>`).join("")}
+            </select>
+          </div>
+        ` : ""}
+        <div class="lb-select-group">
+          <label class="hint" style="white-space:nowrap;">Week:</label>
+          <select id="lb-week-select">
+            ${weekOptions.map((w) => `<option value="${w}" ${w === s.selectedWeek ? "selected" : ""}>${w}</option>`).join("")}
           </select>
         </div>
-      ` : ""}
-      <div class="week-select-row">
-        <label class="hint" style="white-space:nowrap;">Show record for week:</label>
-        <select id="lb-week-select">
-          ${weekOptions.map((w) => `<option value="${w}" ${w === s.selectedWeek ? "selected" : ""}>${w}</option>`).join("")}
-        </select>
       </div>
+
+      ${_poolSummary ? `<div class="card" style="margin-bottom:10px;">\u{1F4B0} <b>${fmtMoney(_poolSummary.collected)}</b> collected. Full pool if everyone pays: ${fmtMoney(_poolSummary.target)}.</div>` : ""}
 
       ${tiebreakApplied
         ? `<div class="hint" style="margin-bottom:8px;">\u{1F3C6} Season complete — ties broken using: ${s.tiebreakerRules.map((r) => escapeHtml(TIEBREAKER_SHORT_LABELS[r] || r)).join(" → ")}. Players still listed at the same place remain tied even after the full chain.</div>`
@@ -825,11 +851,16 @@ export function renderLeaderboard(el, { supabase, user, username, unreadDmSender
 
   (async function init() {
     try {
-      const { data: seasons } = await supabase.from("seasons").select("id, year, label, season_weeks").order("year", { ascending: false });
+      const [{ data: seasons }, { data: memberRows }] = await Promise.all([
+        supabase.from("seasons").select("id, year, label, season_weeks, buyin_amount, payout_mode, payout_pct_1, payout_pct_2, payout_pct_3").order("year", { ascending: false }),
+        supabase.from("league_members").select("paid, free_play").eq("league_id", currentLeague.id),
+      ]);
       s.seasons = seasons || [];
+      s.poolPlayers = memberRows || [];
       if (s.selectedSeasonId == null && s.seasons.length) s.selectedSeasonId = s.seasons[0].id;
     } catch (_) {
       s.seasons = [];
+      s.poolPlayers = [];
     }
     await loadStandings();
   })();

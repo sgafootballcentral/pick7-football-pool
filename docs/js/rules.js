@@ -23,7 +23,7 @@ function round2(n) {
   return Math.round(n * 100) / 100;
 }
 
-function fmtMoney(n) {
+export function fmtMoney(n) {
   return "$" + Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
@@ -48,7 +48,7 @@ function fmtDateTime(iso) {
 // Mirrors shared.py's compute_pool_summary(season, players) exactly --
 // returns null if this season isn't tracking a pool/payout at all (no
 // buy-in amount set), same "hide the pool box" signal the website uses.
-function computePoolSummary(season, players) {
+export function computePoolSummary(season, players) {
   if (!season) return null;
   const buyin = Number(season.buyin_amount);
   if (!buyin) return null;
