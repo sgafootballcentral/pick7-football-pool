@@ -90,10 +90,12 @@ export function computePoolSummary(season, players) {
     const remainder = Math.max(poolAmount - flatTotal, 0);
     return placeDefs.map((p) => {
       const amt = p.type === "flat" ? round2(p.value) : round2((remainder * p.value) / 100);
-      // For a flat place, also work out what share of this pool amount
-      // it actually comes to -- omitted when the pool is $0, since a
-      // share of nothing isn't meaningful.
-      const pctOfPool = p.type === "flat" && poolAmount > 0 ? Math.round((amt / poolAmount) * 1000) / 10 : null;
+      // What share of the OVERALL pool this place's dollar amount
+      // actually comes to -- not the same as a percentage place's
+      // configured split once a flat place has carved money out first.
+      // Omitted when the pool is $0, since a share of nothing isn't
+      // meaningful.
+      const pctOfPool = poolAmount > 0 ? Math.round((amt / poolAmount) * 10000) / 100 : null;
       return { label: p.label, type: p.type, value: p.value, amount: amt, pctOfPool };
     });
   }
@@ -109,15 +111,16 @@ export function computePoolSummary(season, players) {
 }
 
 // Turns one of computePoolSummary's payoutsNow/payoutsFull lists into the
-// "1st 70% ($35.00)  \u00b7  2nd 30% ($15.00)" string shown on every page
+// "1st 91% ($500.00)  \u00b7  2nd 9% ($50.00)" string shown on every page
 // with a pool breakdown -- mirrors shared.py's format_payout_bits exactly.
-// A flat place reads "$100.00 flat" instead, since its amount isn't a
-// share of anything.
+// The percentage shown is always the place's actual share of the overall
+// pool (amount / pool total), not a percentage place's configured split
+// -- those only match when no flat place has carved money out first.
 export function formatPayoutBits(payouts) {
   return payouts.map((p) => (
     p.type === "flat"
       ? `${p.label} ${fmtMoney(p.value)} flat${p.pctOfPool != null ? ` (${fmtPct(p.pctOfPool)}%)` : ""}`
-      : `${p.label} ${fmtPct(p.value)}% (${fmtMoney(p.amount)})`
+      : `${p.label} ${fmtPct(p.pctOfPool != null ? p.pctOfPool : p.value)}% (${fmtMoney(p.amount)})`
   )).join("  \u00b7  ");
 }
 
