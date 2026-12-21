@@ -557,7 +557,9 @@ export function renderLeaderboard(el, { supabase, user, username, unreadDmSender
     panel.querySelector("#week-picks-x-btn").addEventListener("click", closeToStandings);
 
     try {
-      let picksQuery = supabase.from("picks").select("*").eq("user_id", userId).eq("week_number", weekNumber);
+      // Only game_id/result/selected_team/spread_at_pick are ever read out of
+      // these rows below (by weekPickRowHtml) -- narrowed from select("*").
+      let picksQuery = supabase.from("picks").select("game_id, result, selected_team, spread_at_pick").eq("user_id", userId).eq("week_number", weekNumber);
       let gamesQuery = supabase.from("games").select("*").eq("week_number", weekNumber);
       if (s.selectedSeasonId != null) {
         picksQuery = picksQuery.eq("season_id", s.selectedSeasonId);
@@ -638,7 +640,9 @@ export function renderLeaderboard(el, { supabase, user, username, unreadDmSender
     if (!s.dm) return;
     try {
       const { otherId } = s.dm;
-      const { data, error } = await supabase.from("direct_messages").select("*")
+      // Only sender_id/created_at/message are ever read off these rows --
+    // narrowed from select("*"). Polled every 4s while this thread is open.
+    const { data, error } = await supabase.from("direct_messages").select("sender_id, created_at, message")
         .or(`and(sender_id.eq.${user.id},recipient_id.eq.${otherId}),and(sender_id.eq.${otherId},recipient_id.eq.${user.id})`)
         .order("created_at", { ascending: true });
       if (error) throw error;

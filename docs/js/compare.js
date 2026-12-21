@@ -340,7 +340,9 @@ export function renderCompare(el, { supabase, username, currentSeason }) {
       if (!stillCurrent()) return;
       s.scores = scores;
 
-      const { data: weekPicks, error: pErr } = await withSeason(supabase.from("picks").select("*").eq("week_number", targetWeek));
+      // Only game_id/selected_team/result/user_id/username are ever read
+      // off these rows anywhere in this file -- narrowed from select("*").
+      const { data: weekPicks, error: pErr } = await withSeason(supabase.from("picks").select("game_id, selected_team, result, user_id, username").eq("week_number", targetWeek));
       if (pErr) throw pErr;
       if (!stillCurrent()) return;
       s.picksByUsername = {};

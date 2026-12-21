@@ -4,6 +4,16 @@ import { teamMatchesQuery } from "./conferences.js";
 
 const EASTERN_TZ = "America/New_York";
 
+// Every game in the season for a playoff_bracket league -- doesn't depend
+// on which week is currently selected at all, so there's no reason to
+// re-fetch it on every week-dropdown change or every time the player flips
+// back to the Picks tab (renderPicks rebuilds its whole state each time
+// it's called). Cached at module scope (survives across renderPicks calls,
+// unlike the per-render `s` object) with the same 60s TTL as the live-score
+// auto-refresh below, so a newly-synced later round still shows up quickly.
+const ALL_SEASON_GAMES_CACHE_TTL_MS = 60000;
+let _allSeasonGamesCache = null; // { at, seasonId, games } | null
+
 // ESPN's scoreboard "dates" param buckets a game by its Eastern calendar
 // date, not its raw UTC date -- a night game (e.g. an 8:15pm ET kickoff,
 // already past midnight UTC) needs to be queried under the Eastern date, or
@@ -1312,7 +1322,9 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
       spread: gameLookup[r.game_id]?.spread_value || "",
     }));
     s.recapPending = false;
-    const { data } = await withSeason(supabase.from("picks").select("*").eq("user_id", user.id).eq("week_number", s.week));
+    // Only game_id/selected_team/result are read out of existingPicks
+    // anywhere in this file -- narrowed from select("*").
+    const { data } = await withSeason(supabase.from("picks").select("game_id, selected_team, result").eq("user_id", user.id).eq("week_number", s.week));
     s.existingPicks = data || [];
     s.pickResults = {};
     for (const p of s.existingPicks) s.pickResults[p.game_id] = p.result;
@@ -1355,7 +1367,10 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
         ...(seasonId ? { season_id: seasonId } : {}),
       });
     }
-    const { data } = await withSeason(supabase.from("pick_lock_exceptions").select("*")
+    // Only id/status/picks_payload are ever read off myExceptions entries
+    // -- ordering by requested_at still works server-side even though it's
+    // not in the select list. Narrowed from select("*").
+    const { data } = await withSeason(supabase.from("pick_lock_exceptions").select("id, status, picks_payload")
       .eq("week_number", s.week).eq("user_id", user.id)).order("requested_at", { ascending: false });
     s.myExceptions = data || [];
     s.recap = payload.map((r) => ({
@@ -1533,9 +1548,17 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
       s.selected = {};
 
       if (currentSeason?.league_format === "playoff_bracket") {
-        const { data: allGames } = await withSeason(supabase.from("games").select("*"));
-        if (!stillCurrent()) return;
-        s.allSeasonGames = allGames || [];
+        const seasonId = currentSeason?.id ?? null;
+        const cached = _allSeasonGamesCache;
+        const cacheIsFresh = cached && cached.seasonId === seasonId && (Date.now() - cached.at < ALL_SEASON_GAMES_CACHE_TTL_MS);
+        if (cacheIsFresh) {
+          s.allSeasonGames = cached.games;
+        } else {
+          const { data: allGames } = await withSeason(supabase.from("games").select("*"));
+          if (!stillCurrent()) return;
+          s.allSeasonGames = allGames || [];
+          _allSeasonGamesCache = { at: Date.now(), seasonId, games: s.allSeasonGames };
+        }
       }
 
       // One query for everyone's picks this week, same idea as the Streamlit
@@ -1545,7 +1568,10 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
       // identical to "nobody's picked yet"), which made a real problem here
       // look exactly like normal, empty data -- log it now so it's visible
       // in the console instead of just quietly showing nothing.
-      const { data: weekPicks, error: pErr } = await withSeason(supabase.from("picks").select("*").eq("week_number", targetWeek));
+      // Only user_id/username/game_id/selected_team/result feed
+      // existingPicks/pickResults/weekPicksByUsername below -- narrowed
+      // from select("*").
+      const { data: weekPicks, error: pErr } = await withSeason(supabase.from("picks").select("user_id, username, game_id, selected_team, result").eq("week_number", targetWeek));
       if (pErr) console.error("Couldn't load this week's picks:", pErr);
       if (!stillCurrent()) return;
       const weekPicksAll = weekPicks || [];
@@ -1568,7 +1594,9 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
       if (!stillCurrent()) return;
       s.weekLock = lockRow;
       try {
-        const { data: exceptions } = await withSeason(supabase.from("pick_lock_exceptions").select("*")
+        // Same narrowing as queuePendingPicks's own pick_lock_exceptions
+        // fetch above -- only id/status/picks_payload are ever read.
+        const { data: exceptions } = await withSeason(supabase.from("pick_lock_exceptions").select("id, status, picks_payload")
           .eq("week_number", targetWeek).eq("user_id", user.id)).order("requested_at", { ascending: false });
         if (!stillCurrent()) return;
         s.myExceptions = exceptions || [];

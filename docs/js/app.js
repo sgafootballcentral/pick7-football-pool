@@ -27,6 +27,8 @@ const state = {
   dmReadsByOther: {}, // other_id -> last_read_at, for DMs I've opened
   unreadDmSenders: {}, // sender_id -> true, for senders with an unread DM to me
   hasUnreadDm: false,
+  dmLatestBySender: {}, // sender_id -> latest created_at seen from them, built up incrementally by checkUnreadDm's polling so each poll only has to ask for messages newer than the last one
+  dmPollCursor: null, // created_at of the newest direct_messages row checkUnreadDm has seen -- null means "never polled yet, fetch the normal initial batch"
   notifState: "checking",
   currentSeason: null, // { id, year, label }
   playerSeasonActive: true, // am I opted in to the current season
@@ -301,21 +303,37 @@ async function markChatRead() {
 // Looks at recent incoming messages (capped, this is a small private pool)
 // and reduces to "most recent message per sender" client-side, since the
 // Supabase JS client has no group-by.
+// Figures out which senders have an unread DM waiting for this user. Polled
+// every 20s (see boot() below), so instead of re-fetching the same ~200
+// most-recent rows on every single poll, this keeps a running cursor
+// (state.dmPollCursor) of the newest message it's already seen and only
+// asks for anything newer than that -- almost always a handful of rows or
+// none, not 200. The very first call each session (cursor still null,
+// right after login/boot) does the same full lookback the old code always
+// did, so a freshly-opened session still correctly picks up anything that
+// came in while the user was away.
 async function checkUnreadDm() {
   if (!state.user) return;
   try {
-    const { data } = await supabase
+    let query = supabase
       .from("direct_messages")
       .select("sender_id, created_at")
       .eq("recipient_id", state.user.id)
       .order("created_at", { ascending: false })
       .limit(200);
-    const latestBySender = {};
+    if (state.dmPollCursor) query = query.gt("created_at", state.dmPollCursor);
+    const { data } = await query;
     for (const m of data || []) {
-      if (!(m.sender_id in latestBySender)) latestBySender[m.sender_id] = m.created_at;
+      const prevForSender = state.dmLatestBySender[m.sender_id];
+      if (!prevForSender || new Date(m.created_at) > new Date(prevForSender)) {
+        state.dmLatestBySender[m.sender_id] = m.created_at;
+      }
+      if (!state.dmPollCursor || new Date(m.created_at) > new Date(state.dmPollCursor)) {
+        state.dmPollCursor = m.created_at;
+      }
     }
     const unread = {};
-    for (const [senderId, createdAt] of Object.entries(latestBySender)) {
+    for (const [senderId, createdAt] of Object.entries(state.dmLatestBySender)) {
       const lastRead = state.dmReadsByOther[senderId];
       if (!lastRead || new Date(createdAt) > new Date(lastRead)) unread[senderId] = true;
     }
@@ -645,6 +663,8 @@ supabase.auth.onAuthStateChange((event, session) => {
     state.hasUnreadDm = false;
     state.unreadDmSenders = {};
     state.dmReadsByOther = {};
+    state.dmLatestBySender = {};
+    state.dmPollCursor = null;
     state.username = null;
     state.avatarUrl = null;
     state.avatarMonogram = null;
@@ -807,7 +827,9 @@ export async function fetchAvatarsByUsername(supabase) {
 // page's season scoping, rather than importing them here.
 export async function fetchWeekLock(supabase, withSeason, week) {
   try {
-    const { data } = await withSeason(supabase.from("week_pick_locks").select("*").eq("week_number", week)).maybeSingle();
+    // Only lock_at is ever read off the result (see picks.js/compare.js) --
+    // narrowed from select("*").
+    const { data } = await withSeason(supabase.from("week_pick_locks").select("lock_at").eq("week_number", week)).maybeSingle();
     return data || null;
   } catch (_) {
     return null;
@@ -1578,7 +1600,9 @@ async function openPlayerWeekPicksModal(userId, uname, weekNumber, seasonId, pro
   panel.querySelector("#week-picks-x-btn").addEventListener("click", closeToProfile);
 
   try {
-    let picksQuery = supabase.from("picks").select("*").eq("user_id", userId).eq("week_number", weekNumber);
+    // Only game_id/result/selected_team/spread_at_pick are ever read out of
+      // these rows below (by weekPickRowHtml) -- narrowed from select("*").
+      let picksQuery = supabase.from("picks").select("game_id, result, selected_team, spread_at_pick").eq("user_id", userId).eq("week_number", weekNumber);
     let gamesQuery = supabase.from("games").select("*").eq("week_number", weekNumber);
     if (seasonId != null) {
       picksQuery = picksQuery.eq("season_id", seasonId);
@@ -1658,7 +1682,9 @@ async function loadPlayerDm() {
   if (!profileDmState) return;
   const { otherId } = profileDmState;
   try {
-    const { data, error } = await supabase.from("direct_messages").select("*")
+    // Only sender_id/created_at/message are ever read off these rows --
+    // narrowed from select("*"). Polled every 4s while this thread is open.
+    const { data, error } = await supabase.from("direct_messages").select("sender_id, created_at, message")
       .or(`and(sender_id.eq.${state.user.id},recipient_id.eq.${otherId}),and(sender_id.eq.${otherId},recipient_id.eq.${state.user.id})`)
       .order("created_at", { ascending: true });
     if (error) throw error;
