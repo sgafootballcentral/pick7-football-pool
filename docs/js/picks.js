@@ -790,20 +790,34 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
     // what the existing [data-pick-game] handler keys off of, so both
     // groups still write to the same s.selected[gameId] -- draw() rebuilds
     // both views from that same shared state on every change.
+    // Labels get the same home-team house emoji teamsHtml used to show --
+    // this is the only team-name display left in this branch now that the
+    // redundant teamsHtml header is gone (see cfbBnodeInner's isLocked
+    // branch above for why that header had to go), so it's what has to
+    // carry the home/away indicator here. The emoji is appended to the
+    // label text only, never to the radio's value -- that still has to
+    // stay the plain team name, since it's what gets saved as the pick.
     const pickHtml = `
       <div class="pick-seg vertical">
         <div class="pick-seg-btn">
           <input type="radio" id="bpickfav_${g.game_id}" name="bpick_${g.game_id}" data-pick-game="${g.game_id}" value="${escapeHtml(favTeam)}"
             ${selectedTeam === favTeam ? "checked" : ""} ${disable && selectedTeam !== favTeam ? "disabled" : ""}>
-          <label for="bpickfav_${g.game_id}">${escapeHtml(favTeam)}</label>
+          <label for="bpickfav_${g.game_id}">${escapeHtml(favTeam)}${favHome ? " \u{1F3E0}" : ""}</label>
         </div>
         <div class="pick-seg-btn">
           <input type="radio" id="bpickund_${g.game_id}" name="bpick_${g.game_id}" data-pick-game="${g.game_id}" value="${escapeHtml(undTeam)}"
             ${selectedTeam === undTeam ? "checked" : ""} ${disable && selectedTeam !== undTeam ? "disabled" : ""}>
-          <label for="bpickund_${g.game_id}">${escapeHtml(undTeam)}</label>
+          <label for="bpickund_${g.game_id}">${escapeHtml(undTeam)}${!favHome ? " \u{1F3E0}" : ""}</label>
         </div>
       </div>`;
-    return `${teamsHtml}${spreadHtml}${pickHtml}`;
+    // No teamsHtml header here -- it would just repeat each team's name a
+    // second time right above the pick buttons that already show them
+    // (see teamsHtml/pickHtml above), and this box's fixed 64px height
+    // doesn't have room for both: that's what let the two buttons below
+    // get silently clipped off (one of the "both teams are not listed and
+    // you can not pick" reports) once the team-name header lines stopped
+    // being the thing that quietly absorbed the overflow.
+    return `${spreadHtml}${pickHtml}`;
   }
 
   function cfbBracketHtml() {
