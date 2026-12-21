@@ -68,6 +68,9 @@ def is_global_super_admin(uid):
     return _shared_is_global_super_admin(supabase, uid)
 
 
+@functools.lru_cache(maxsize=None)
+# Same reasoning as get_current_season() above -- memoizes repeat
+# calls with the same league_id within this one run only.
 def get_league_players(league_id):
     return _shared_get_league_players(supabase, league_id)
 

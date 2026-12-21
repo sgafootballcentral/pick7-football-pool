@@ -1,4 +1,4 @@
-import { escapeHtml, openGameDetailModal, resolveFavIsHome } from "./app.js";
+import { escapeHtml, openGameDetailModal, resolveFavIsHome, fetchWeekLock } from "./app.js";
 import { getSharedWeek, setSharedWeek } from "./weekState.js";
 import { teamMatchesQuery } from "./conferences.js";
 
@@ -1564,14 +1564,9 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
 
       // \u{1F512} Admin pick lock for this week, and my own exception requests
       // against it (if any) -- see the ADMIN PICK LOCK block in draw().
-      try {
-        const { data: lockRow } = await withSeason(supabase.from("week_pick_locks").select("*").eq("week_number", targetWeek)).maybeSingle();
-        if (!stillCurrent()) return;
-        s.weekLock = lockRow || null;
-      } catch (_) {
-        if (!stillCurrent()) return;
-        s.weekLock = null;
-      }
+      const lockRow = await fetchWeekLock(supabase, withSeason, targetWeek);
+      if (!stillCurrent()) return;
+      s.weekLock = lockRow;
       try {
         const { data: exceptions } = await withSeason(supabase.from("pick_lock_exceptions").select("*")
           .eq("week_number", targetWeek).eq("user_id", user.id)).order("requested_at", { ascending: false });

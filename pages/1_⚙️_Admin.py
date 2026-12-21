@@ -190,6 +190,11 @@ def get_admin_leagues(uid):
         return []
 
 
+@functools.lru_cache(maxsize=None)
+# Same reasoning as get_current_season()/get_current_season_id() just
+# above -- this page calls get_league_players with the same
+# (league_id, order_by) pair many times in a single run (14+ call
+# sites), never caching across reruns, just memoizing within this one.
 def get_league_players(league_id, order_by=None):
     return _shared_get_league_players(supabase, league_id, order_by)
 

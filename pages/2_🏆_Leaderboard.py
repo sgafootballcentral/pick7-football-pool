@@ -61,6 +61,9 @@ def is_league_admin(league_id, uid):
     return _shared_is_league_admin(supabase, league_id, uid)
 
 
+@functools.lru_cache(maxsize=None)
+# Same reasoning as get_current_season() above -- memoizes repeat
+# calls with the same (league_id, order_by) within this one run only.
 def get_league_players(league_id, order_by=None):
     return _shared_get_league_players(supabase, league_id, order_by)
 

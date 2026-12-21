@@ -1,4 +1,4 @@
-import { escapeHtml, avatarInnerHtml, fetchAvatarsByUsername, fetchCurrentUsernames, fetchLiveScores, openGameDetailModal, openPlayerProfileModal } from "./app.js";
+import { escapeHtml, avatarInnerHtml, fetchAvatarsByUsername, fetchCurrentUsernames, fetchLiveScores, openGameDetailModal, openPlayerProfileModal, fetchWeekLock } from "./app.js";
 import { getSharedWeek, setSharedWeek } from "./weekState.js";
 
 // Same chronological numbering scheme picks.js uses (favorite=odd,
@@ -356,14 +356,9 @@ export function renderCompare(el, { supabase, username, currentSeason }) {
         s.userIdByUsername[uname] = p.user_id;
       }
 
-      try {
-        const { data: lockRow } = await withSeason(supabase.from("week_pick_locks").select("*").eq("week_number", targetWeek)).maybeSingle();
-        if (!stillCurrent()) return;
-        s.weekLock = lockRow || null;
-      } catch (_) {
-        if (!stillCurrent()) return;
-        s.weekLock = null;
-      }
+      const lockRow = await fetchWeekLock(supabase, withSeason, targetWeek);
+      if (!stillCurrent()) return;
+      s.weekLock = lockRow;
 
       s.loading = false;
       draw();

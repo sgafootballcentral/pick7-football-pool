@@ -767,16 +767,51 @@ function buildAdminUrl() {
   return `${base}${sep}admin_sso_at=${encodeURIComponent(accessToken)}&admin_sso_rt=${encodeURIComponent(refreshToken || "")}`;
 }
 
+// Shared short-lived cache for the two whole-table player lookups just
+// below -- chat, compare, and leaderboard each call both of these
+// independently every time their tab opens, so without this, switching
+// between them repeatedly re-pulls the entire players table within
+// seconds of the last pull even though avatars/usernames essentially
+// never change mid-session. 60s is long enough to collapse that
+// (several tab switches in a row cost one fetch, not three) while still
+// picking up a profile edit on the next tab visit soon after. Each
+// getter returns a fresh shallow copy of the cached map, never the same
+// object reference twice, so nothing a caller does to its own copy can
+// leak into another page's.
+const PLAYERS_LOOKUP_CACHE_TTL_MS = 60000;
+let _avatarsByUsernameCache = null; // { at, map }
+let _currentUsernamesCache = null; // { at, map }
+
 // username -> avatar_url for every player, used wherever someone else's
 // avatar needs to show (leaderboard, chat, compare) -- "players readable
 // by all" makes this a safe single-table select, no join needed.
 export async function fetchAvatarsByUsername(supabase) {
+  const now = Date.now();
+  if (_avatarsByUsernameCache && now - _avatarsByUsernameCache.at < PLAYERS_LOOKUP_CACHE_TTL_MS) {
+    return { ..._avatarsByUsernameCache.map };
+  }
   const { data } = await supabase.from("players").select("username, avatar_url, avatar_monogram");
   const map = {};
   (data || []).forEach((p) => {
     if (p.username) map[p.username] = { url: p.avatar_url || null, monogram: p.avatar_monogram || null };
   });
-  return map;
+  _avatarsByUsernameCache = { at: now, map };
+  return { ...map };
+}
+
+// The admin pick-lock row for one week, or null if none is set -- used
+// identically by the Picks page and Compare Picks (both call this right
+// after loading that week's games, both treat "no row" the same as "not
+// locked" rather than letting a query hiccup surface as an error). Takes
+// the caller's own supabase/withSeason so it still runs within whichever
+// page's season scoping, rather than importing them here.
+export async function fetchWeekLock(supabase, withSeason, week) {
+  try {
+    const { data } = await withSeason(supabase.from("week_pick_locks").select("*").eq("week_number", week)).maybeSingle();
+    return data || null;
+  } catch (_) {
+    return null;
+  }
 }
 
 // user_id -> current display name, for anywhere that groups or labels
@@ -785,10 +820,15 @@ export async function fetchAvatarsByUsername(supabase) {
 // that snapshot means a rename can never split or orphan someone's
 // history again, whether or not any backfill of the old rows succeeded.
 export async function fetchCurrentUsernames(supabase) {
+  const now = Date.now();
+  if (_currentUsernamesCache && now - _currentUsernamesCache.at < PLAYERS_LOOKUP_CACHE_TTL_MS) {
+    return { ..._currentUsernamesCache.map };
+  }
   const { data } = await supabase.from("players").select("id, username");
   const map = {};
   (data || []).forEach((p) => { if (p.id) map[p.id] = p.username || null; });
-  return map;
+  _currentUsernamesCache = { at: now, map };
+  return { ...map };
 }
 
 function initialOf(name) {
