@@ -592,6 +592,49 @@ def confirm_delete_league(info):
             st.rerun()
 
 
+def grade_pick_vs_final_game(pick, game, grading_method):
+    """Returns (result, margin) for a single pick against a game that's
+    already final, using only data already stored on the game/pick rows
+    -- no live score fetch needed, since nothing about a final game's
+    outcome changes after the fact. Shared by every place that writes a
+    pick straight to the table outside the normal weekly grading pass
+    (manually entering/correcting a pick for a player without a login,
+    approving a pick-change request) so a pick landing on an
+    already-decided game is graded the instant it's saved, instead of
+    sitting blank until someone remembers to re-run "Grade This Week"
+    for a week whose games are already final -- that gap is exactly what
+    left a manually-added player's picks permanently ungraded once
+    (2026-12-21). The Grading tab's own catch-up pass (see "Grade
+    Finished Games" below) remains as a safety net for anything that
+    still slips past this. Returns (None, None) if the game is missing a
+    stored score -- shouldn't happen for a truly final game, but don't
+    guess if it does."""
+    if game.get("home_score") is None or game.get("away_score") is None:
+        return None, None
+    fav_is_home = bool(game.get("favorite_team_home"))
+    fav_score = game["home_score"] if fav_is_home else game["away_score"]
+    und_score = game["away_score"] if fav_is_home else game["home_score"]
+    spread_num_str = (game.get("spread_value") or "").rsplit(" ", 1)[-1]
+    try:
+        spread_num = float(spread_num_str)
+    except ValueError:
+        spread_num = 0.0
+    if grading_method == "straight_up":
+        pick_margin = fav_score - und_score
+    else:
+        locked_spread_str = (pick.get("spread_at_pick") or game.get("spread_value") or "").rsplit(" ", 1)[-1]
+        try:
+            locked_spread_num = float(locked_spread_str)
+        except ValueError:
+            locked_spread_num = spread_num
+        pick_margin = (fav_score + locked_spread_num) - und_score
+    pick_winning_team = game.get("favorite_team") if pick_margin > 0 else game.get("underdog_team")
+    picked_favorite = pick.get("selected_team") == game.get("favorite_team")
+    player_margin = pick_margin if picked_favorite else -pick_margin
+    result = "win" if pick.get("selected_team") == pick_winning_team else "loss"
+    return result, player_margin
+
+
 @st.dialog("✍️ Confirm Picks Submission")
 def confirm_manual_picks_save(info):
     st.write(f"You are submitting picks for **{info['player']}** — **Week {info['week']}**.")
@@ -602,9 +645,22 @@ def confirm_manual_picks_save(info):
     if confirm_clicked:
         try:
             _season_id = get_current_season_id()
+            # Grade immediately against any game that's already final --
+            # see grade_pick_vs_final_game's own docstring for why this
+            # matters. One batched fetch for every game involved, plus
+            # this season's grading method, rather than a query per pick.
+            _game_ids = [item["game_id"] for item in info["resolved"]]
+            _games_by_id = {}
+            if _game_ids:
+                _games_by_id = {
+                    g["game_id"]: g
+                    for g in (supabase.table("games").select("*").in_("game_id", _game_ids).execute().data or [])
+                }
+            _grading_method = (get_current_season() or {}).get("grading_method", "spread")
+
             supabase.table("picks").delete().eq("user_id", info["user_id"]).eq("week_number", info["week"]).eq("season_id", _season_id).execute()
             for item in info["resolved"]:
-                supabase.table("picks").insert({
+                _pick_row = {
                     "user_id": info["user_id"],
                     "username": info["player"],
                     "week_number": info["week"],
@@ -612,7 +668,14 @@ def confirm_manual_picks_save(info):
                     "selected_team": item["team"],
                     "spread_at_pick": item["spread"],
                     "season_id": _season_id,
-                }).execute()
+                }
+                _game = _games_by_id.get(item["game_id"])
+                if _game and _game.get("status") == "final":
+                    _result, _margin = grade_pick_vs_final_game(_pick_row, _game, _grading_method)
+                    if _result is not None:
+                        _pick_row["result"] = _result
+                        _pick_row["margin"] = _margin
+                supabase.table("picks").insert(_pick_row).execute()
             # Log a submission event too, same as a player submitting their own
             # picks, so this player shows a real submission time (not "not yet
             # submitted") on the Submitted Picks tab even though an admin
@@ -1338,6 +1401,26 @@ with tab_picks:
                             # no longer in this payload are cleaned up only
                             # after it succeeds.
                             new_game_ids = [p.get("game_id") for p in payload]
+                            # Grade immediately against any game that's
+                            # already final -- same reasoning as manual
+                            # pick entry (see grade_pick_vs_final_game's
+                            # docstring): approving an exception writes
+                            # straight to picks too, so without this an
+                            # approval touching an already-decided game
+                            # (or changing which team a graded pick on one
+                            # picked) would leave it ungraded, or stale,
+                            # until someone happened to re-run "Grade This
+                            # Week" for that week.
+                            _games_by_id = {
+                                g["game_id"]: g
+                                for g in (supabase.table("games").select("*").in_("game_id", new_game_ids).execute().data or [])
+                            } if new_game_ids else {}
+                            # This exception's OWN season's grading method,
+                            # not necessarily today's current season -- see
+                            # the season_id note just below.
+                            _season_row = supabase.table("seasons").select("grading_method").eq("id", exc.get("season_id")).maybe_single().execute().data or {}
+                            _grading_method = _season_row.get("grading_method", "spread")
+
                             # Tagged with the EXCEPTION's own season_id, not
                             # necessarily "whatever season is current right
                             # now" -- an admin could in principle be clearing
@@ -1345,16 +1428,29 @@ with tab_picks:
                             # already ended, and the picks it writes/deletes
                             # must stay scoped to that exception's own
                             # season, not wherever is_current has moved on to.
-                            upsert_payload = [
-                                {
+                            # Every row below gets the same set of keys
+                            # (result/margin included, as None when a game
+                            # isn't final yet) -- a batch upsert like this
+                            # one is a single request for every row at
+                            # once, and PostgREST needs every object in it
+                            # to share the same columns.
+                            upsert_payload = []
+                            for p in payload:
+                                _pick_row = {
                                     "user_id": exc["user_id"], "username": exc.get("username"),
                                     "week_number": exc["week_number"], "game_id": p.get("game_id"),
                                     "selected_team": p.get("selected_team"),
                                     "spread_at_pick": p.get("spread_at_pick", ""),
                                     "season_id": exc.get("season_id"),
+                                    "result": None, "margin": None,
                                 }
-                                for p in payload
-                            ]
+                                _game = _games_by_id.get(p.get("game_id"))
+                                if _game and _game.get("status") == "final":
+                                    _result, _margin = grade_pick_vs_final_game(_pick_row, _game, _grading_method)
+                                    if _result is not None:
+                                        _pick_row["result"] = _result
+                                        _pick_row["margin"] = _margin
+                                upsert_payload.append(_pick_row)
                             supabase.table("picks").upsert(upsert_payload, on_conflict="user_id,week_number,game_id").execute()
                             delete_query = (
                                 supabase.table("picks").delete()
@@ -2168,35 +2264,13 @@ with tab_grading:
                         # call needed, since nothing about a final game's
                         # score changes after the fact.
                         orphaned = [p for p in picks_by_game_id.get(g["game_id"], []) if p.get("result") is None]
-                        if orphaned and g.get("home_score") is not None and g.get("away_score") is not None:
-                            cu_fav_is_home = bool(g.get("favorite_team_home"))
-                            cu_fav_score = g["home_score"] if cu_fav_is_home else g["away_score"]
-                            cu_und_score = g["away_score"] if cu_fav_is_home else g["home_score"]
-                            cu_spread_num_str = (g.get("spread_value") or "").rsplit(" ", 1)[-1]
-                            try:
-                                cu_spread_num = float(cu_spread_num_str)
-                            except ValueError:
-                                cu_spread_num = 0.0
-                            for p in orphaned:
-                                if _week_grading_method == "straight_up":
-                                    cu_pick_margin = cu_fav_score - cu_und_score
-                                else:
-                                    cu_locked_spread_str = (p.get("spread_at_pick") or g.get("spread_value") or "").rsplit(" ", 1)[-1]
-                                    try:
-                                        cu_locked_spread_num = float(cu_locked_spread_str)
-                                    except ValueError:
-                                        cu_locked_spread_num = cu_spread_num
-                                    cu_pick_margin = (cu_fav_score + cu_locked_spread_num) - cu_und_score
-                                cu_pick_winning_team = g.get("favorite_team") if cu_pick_margin > 0 else g.get("underdog_team")
-                                cu_picked_favorite = p.get("selected_team") == g.get("favorite_team")
-                                cu_player_margin = cu_pick_margin if cu_picked_favorite else -cu_pick_margin
-                                p_no_id = {k: v for k, v in p.items() if k != "id"}
-                                picks_to_upsert.append({
-                                    **p_no_id,
-                                    "result": "win" if p.get("selected_team") == cu_pick_winning_team else "loss",
-                                    "margin": cu_player_margin,
-                                })
-                            caught_up_count += len(orphaned)
+                        for p in orphaned:
+                            cu_result, cu_margin = grade_pick_vs_final_game(p, g, _week_grading_method)
+                            if cu_result is None:
+                                continue
+                            p_no_id = {k: v for k, v in p.items() if k != "id"}
+                            picks_to_upsert.append({**p_no_id, "result": cu_result, "margin": cu_margin})
+                            caught_up_count += 1
                         continue
 
                     live = espn_scores.get(g["game_id"])
