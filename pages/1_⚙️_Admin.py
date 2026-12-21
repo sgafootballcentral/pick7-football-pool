@@ -2148,10 +2148,55 @@ with tab_grading:
 
                 games_to_upsert = []
                 picks_to_upsert = []
+                caught_up_count = 0
 
                 for g in games_in_week:
                     if g.get("status") == "final":
                         already_final_count += 1
+                        # Catch-up: a pick can land on an already-final game
+                        # with no result at all if it was written AFTER this
+                        # game was graded -- e.g. an admin re-entering a
+                        # manually-added player's picks (which deletes and
+                        # re-inserts fresh rows, see confirm_manual_picks_save
+                        # above), or an approved pick-change request. Both
+                        # write straight to the picks table, and this loop
+                        # otherwise never revisits a game once it's final, so
+                        # an orphaned pick like that would stay ungraded
+                        # forever no matter how many times "Grade This Week"
+                        # gets clicked. Grade just those here using the
+                        # game's own already-stored outcome -- no new ESPN
+                        # call needed, since nothing about a final game's
+                        # score changes after the fact.
+                        orphaned = [p for p in picks_by_game_id.get(g["game_id"], []) if p.get("result") is None]
+                        if orphaned and g.get("home_score") is not None and g.get("away_score") is not None:
+                            cu_fav_is_home = bool(g.get("favorite_team_home"))
+                            cu_fav_score = g["home_score"] if cu_fav_is_home else g["away_score"]
+                            cu_und_score = g["away_score"] if cu_fav_is_home else g["home_score"]
+                            cu_spread_num_str = (g.get("spread_value") or "").rsplit(" ", 1)[-1]
+                            try:
+                                cu_spread_num = float(cu_spread_num_str)
+                            except ValueError:
+                                cu_spread_num = 0.0
+                            for p in orphaned:
+                                if _week_grading_method == "straight_up":
+                                    cu_pick_margin = cu_fav_score - cu_und_score
+                                else:
+                                    cu_locked_spread_str = (p.get("spread_at_pick") or g.get("spread_value") or "").rsplit(" ", 1)[-1]
+                                    try:
+                                        cu_locked_spread_num = float(cu_locked_spread_str)
+                                    except ValueError:
+                                        cu_locked_spread_num = cu_spread_num
+                                    cu_pick_margin = (cu_fav_score + cu_locked_spread_num) - cu_und_score
+                                cu_pick_winning_team = g.get("favorite_team") if cu_pick_margin > 0 else g.get("underdog_team")
+                                cu_picked_favorite = p.get("selected_team") == g.get("favorite_team")
+                                cu_player_margin = cu_pick_margin if cu_picked_favorite else -cu_pick_margin
+                                p_no_id = {k: v for k, v in p.items() if k != "id"}
+                                picks_to_upsert.append({
+                                    **p_no_id,
+                                    "result": "win" if p.get("selected_team") == cu_pick_winning_team else "loss",
+                                    "margin": cu_player_margin,
+                                })
+                            caught_up_count += len(orphaned)
                         continue
 
                     live = espn_scores.get(g["game_id"])
@@ -2283,6 +2328,9 @@ with tab_grading:
             st.success(
                 f"Graded {graded_count} newly-final game(s) for Week {grade_week_num}. "
                 f"{already_final_count} were already graded, {still_pending_count} still in progress or not yet started."
+                + (f" Also caught up {caught_up_count} pick(s) that had no result yet on an already-final game "
+                   f"(e.g. a manually-added player's picks entered or corrected after grading)."
+                   if caught_up_count else "")
             )
 
     st.write("---")
