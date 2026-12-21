@@ -888,7 +888,7 @@ function gcToEasternDateStr(isoTimestamp) {
 
 export function formatKickoff(iso) {
   const d = new Date(iso);
-  const dateStr = d.toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric", timeZone: GC_EASTERN_TZ });
+  const dateStr = d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: GC_EASTERN_TZ });
   const timeStr = d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: GC_EASTERN_TZ }) + " ET";
   return { dateStr, timeStr };
 }

@@ -85,7 +85,7 @@ async function fetchLiveScores(games) {
 
 function formatKickoff(iso) {
   const d = new Date(iso);
-  const dateStr = d.toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric", timeZone: EASTERN_TZ });
+  const dateStr = d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: EASTERN_TZ });
   const timeStr = d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: EASTERN_TZ }) + " ET";
   return { dateStr, timeStr };
 }
@@ -751,9 +751,13 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
     const favHome = !!g.favorite_team_home;
     const favTeam = g.favorite_team || "Favorite";
     const undTeam = g.underdog_team || "Underdog";
+    // Home emoji goes BEFORE the name, not after -- .bteam truncates with
+    // an ellipsis past 170px, and a trailing " \u{1F3E0}" on a long team
+    // name (e.g. "Notre Dame Fighting Irish") was the first thing to get
+    // cut off, silently dropping the only home/away indicator on screen.
     const teamsHtml = `
-        <div class="bteam">${escapeHtml(favTeam)}${favHome ? " \u{1F3E0}" : ""}</div>
-        <div class="bteam">${escapeHtml(undTeam)}${!favHome ? " \u{1F3E0}" : ""}</div>`;
+        <div class="bteam">${favHome ? "\u{1F3E0} " : ""}${escapeHtml(favTeam)}</div>
+        <div class="bteam">${!favHome ? "\u{1F3E0} " : ""}${escapeHtml(undTeam)}</div>`;
     // Tapping this line opens the same ESPN-gamecast-style popup the By
     // Week view uses -- see the broadened [data-open-gamecard] handler in
     // draw(), which also checks allSeasonGames for a bracket game outside
@@ -794,20 +798,21 @@ export function renderPicks(el, { supabase, user, username, isAdmin, currentSeas
     // this is the only team-name display left in this branch now that the
     // redundant teamsHtml header is gone (see cfbBnodeInner's isLocked
     // branch above for why that header had to go), so it's what has to
-    // carry the home/away indicator here. The emoji is appended to the
-    // label text only, never to the radio's value -- that still has to
-    // stay the plain team name, since it's what gets saved as the pick.
+    // carry the home/away indicator here. It's prefixed (see teamsHtml's
+    // own comment above), and it's on the label text only, never the
+    // radio's value -- that still has to stay the plain team name, since
+    // it's what gets saved as the pick.
     const pickHtml = `
       <div class="pick-seg vertical">
         <div class="pick-seg-btn">
           <input type="radio" id="bpickfav_${g.game_id}" name="bpick_${g.game_id}" data-pick-game="${g.game_id}" value="${escapeHtml(favTeam)}"
             ${selectedTeam === favTeam ? "checked" : ""} ${disable && selectedTeam !== favTeam ? "disabled" : ""}>
-          <label for="bpickfav_${g.game_id}">${escapeHtml(favTeam)}${favHome ? " \u{1F3E0}" : ""}</label>
+          <label for="bpickfav_${g.game_id}">${favHome ? "\u{1F3E0} " : ""}${escapeHtml(favTeam)}</label>
         </div>
         <div class="pick-seg-btn">
           <input type="radio" id="bpickund_${g.game_id}" name="bpick_${g.game_id}" data-pick-game="${g.game_id}" value="${escapeHtml(undTeam)}"
             ${selectedTeam === undTeam ? "checked" : ""} ${disable && selectedTeam !== undTeam ? "disabled" : ""}>
-          <label for="bpickund_${g.game_id}">${escapeHtml(undTeam)}${!favHome ? " \u{1F3E0}" : ""}</label>
+          <label for="bpickund_${g.game_id}">${!favHome ? "\u{1F3E0} " : ""}${escapeHtml(undTeam)}</label>
         </div>
       </div>`;
     // No teamsHtml header here -- it would just repeat each team's name a
