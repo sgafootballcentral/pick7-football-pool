@@ -782,11 +782,25 @@ tr.cmp-me { background: var(--bg-elevated); }
 .bnode {
   position: absolute; width: 170px; height: 64px;
   background: var(--bg-card); border: 1px solid var(--border); border-radius: 9px;
-  padding: 6px 9px; font-size: 10.5px; display: flex; flex-direction: column; justify-content: center; gap: 3px;
+  padding: 4px 9px; font-size: 10.5px; display: flex; flex-direction: column; justify-content: center; gap: 1px;
   overflow: hidden;
 }
 .bnode.tbd { border-style: dashed; color: var(--text-dim); font-style: italic; justify-content: center; align-items: center; text-align: center; }
-.bnode .bteam { font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bnode .bteam {
+  font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-size: 9.5px; line-height: 1.2;
+  /* flex-shrink: 0 -- a locked game's extra "no pick made" line can push
+     this node's total content past its fixed 64px height. Without this,
+     flexbox lets these team-name lines shrink first (their own
+     overflow:hidden, needed for the ellipsis truncation above, resets
+     their automatic minimum size to 0, so the shrink algorithm can crush
+     them down to barely a sliver of their actual text instead of
+     clipping the less-critical spread/lock-status line below them).
+     The reduced font-size/line-height here, and the tighter .bnode
+     padding/gap above, close most of the remaining overflow so nothing
+     needs to visibly clip at all once the team names stop collapsing. */
+  flex-shrink: 0;
+}
 .bnode .bspread { color: var(--text-dim); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 9.5px; }
 .bline-h { position: absolute; height: 2px; background: var(--border); }
 .bline-v { position: absolute; width: 2px; background: var(--border); }
@@ -800,7 +814,7 @@ tr.cmp-me { background: var(--bg-elevated); }
   padding: 3px 6px; font-size: 9.5px; line-height: 1.2; text-align: left;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.bnode .pick-locked { font-size: 9.5px; padding: 2px 0; }
+.bnode .pick-locked { font-size: 9.5px; padding: 0; }
 .bnode .pick-locked.has-pick { font-size: 9.5px; }
 
 /* NFL round-grouped fallback (no connector lines -- see comment above) */
