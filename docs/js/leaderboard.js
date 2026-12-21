@@ -856,7 +856,12 @@ export function renderLeaderboard(el, { supabase, user, username, unreadDmSender
   (async function init() {
     try {
       const [{ data: seasons }, { data: memberRows }] = await Promise.all([
-        supabase.from("seasons").select("id, year, label, season_weeks, buyin_amount, payout_mode, payout_pct_1, payout_pct_2, payout_pct_3, payout_type_1, payout_type_2, payout_type_3, payout_flat_1, payout_flat_2, payout_flat_3").order("year", { ascending: false }),
+        // Scoped to this league -- without .eq("league_id", ...) this
+        // pulled every season from every league in the database, so the
+        // season switcher could show (and let you select) a completely
+        // different league's season, e.g. two leagues both happening to
+        // have a season literally labeled "2026 Season".
+        supabase.from("seasons").select("id, year, label, season_weeks, buyin_amount, payout_mode, payout_pct_1, payout_pct_2, payout_pct_3, payout_type_1, payout_type_2, payout_type_3, payout_flat_1, payout_flat_2, payout_flat_3").eq("league_id", currentLeague.id).order("year", { ascending: false }),
         supabase.from("league_members").select("paid, free_play").eq("league_id", currentLeague.id),
       ]);
       s.seasons = seasons || [];
