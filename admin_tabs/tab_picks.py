@@ -441,47 +441,15 @@ with tab_picks:
         # -- posting a new one deactivates whatever was up before (active=False,
         # not deleted, so the message stays around for history) and inserts a
         # fresh row; since acknowledgment is tracked per notice ID, a player who
-        # already acked the old one still gets shown the new one.
+        # already acked the old one still gets shown the new one. Can optionally
+        # be scheduled for a future post time and/or set to auto-expire after a
+        # while -- see render_notice_poster in shared.py (shared with the
+        # App-Wide Notice section in the Leagues tab).
 
-        try:
-            _league_notice_row = supabase.table("admin_notices").select("*") \
-                .eq("league_id", CURRENT_LEAGUE_ID).eq("active", True) \
-                .order("created_at", desc=True).limit(1).maybe_single().execute().data
-        except Exception:
-            _league_notice_row = None
-
-        if _league_notice_row:
-            _ln_dt = datetime.fromisoformat(_league_notice_row["created_at"].replace("Z", "+00:00"))
-            _ln_est = _ln_dt.astimezone(ZoneInfo("America/New_York"))
-            _ln_str = _ln_est.strftime("%a %m/%d %I:%M %p ET").replace(" 0", " ")
-            st.info(f"📢 Posted {_ln_str}: \"{md_hard_breaks(_league_notice_row['message'])}\"")
-            if st.button("Remove notice", key="remove_league_notice"):
-                supabase.table("admin_notices").update({"active": False}).eq("id", _league_notice_row["id"]).execute()
-                st.success("Notice removed.")
-                st.rerun()
-        else:
-            st.caption("No notice currently posted for this league.")
-
-        st.markdown("**Post / change the notice:**")
-        new_league_notice_msg = st.text_area(
-            "Message", key="league_notice_text",
-            value=_league_notice_row["message"] if _league_notice_row else "",
+        render_notice_poster(
+            supabase, user_id, CURRENT_LEAGUE_ID, "league_notice",
+            empty_caption="No notice currently posted for this league.",
         )
-        st.caption(
-            "Posting replaces any notice currently up for this league. Players who already "
-            "acknowledged the old one will see the new one fresh."
-        )
-        if st.button("📢 Post Notice", key="post_league_notice", type="primary"):
-            if not new_league_notice_msg.strip():
-                st.error("Message can't be empty.")
-            else:
-                supabase.table("admin_notices").update({"active": False}) \
-                    .eq("league_id", CURRENT_LEAGUE_ID).eq("active", True).execute()
-                supabase.table("admin_notices").insert({
-                    "league_id": CURRENT_LEAGUE_ID, "message": new_league_notice_msg.strip(), "created_by": user_id,
-                }).execute()
-                st.success("Notice posted.")
-                st.rerun()
 
     st.write("---")
     with st.expander("🎯 Tiebreaker Games", expanded=False):

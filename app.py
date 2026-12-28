@@ -750,11 +750,16 @@ CURRENT_SEASON_ID = CURRENT_SEASON["id"] if CURRENT_SEASON else None
 # just-acked notice is now excluded -- same one-at-a-time behavior as the
 # PWA's matching popup in docs/js/app.js (checkAdminNotices/showNoticeModal).
 try:
+    # show_at/expires_at gating mirrors docs/js/app.js's checkAdminNotices --
+    # see render_notice_poster in shared.py for where these get set.
+    _notices_now_iso = datetime.now(timezone.utc).isoformat()
     _notice_rows = (
         supabase.table("admin_notices")
         .select("id, league_id, message, created_at")
         .eq("active", True)
         .or_(f"league_id.is.null,league_id.eq.{CURRENT_LEAGUE_ID}")
+        .or_(f"show_at.is.null,show_at.lte.{_notices_now_iso}")
+        .or_(f"expires_at.is.null,expires_at.gt.{_notices_now_iso}")
         .order("league_id", desc=False, nullsfirst=True)
         .order("created_at")
         .execute()

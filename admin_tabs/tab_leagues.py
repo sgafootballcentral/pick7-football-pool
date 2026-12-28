@@ -416,48 +416,21 @@ with tab_leagues:
         # 18b. APP-WIDE NOTICE -- super admin only, same idea as League
         # Notice above but league_id is left null, which is what both the
         # PWA and app.py treat as "show to every player in every league."
+        # Can optionally be scheduled for a future post time and/or set to
+        # auto-expire after a while -- see render_notice_poster in
+        # shared.py (shared with the League Notice section in this same
+        # Picks tab's sibling file, tab_picks.py).
         st.subheader("📢 App-Wide Notice")
         st.caption(
             "Same idea, but shows to every player across every league -- for things like "
             "\"the site will be down for maintenance Saturday morning.\""
         )
 
-        try:
-            _appwide_notice_row = supabase.table("admin_notices").select("*") \
-                .is_("league_id", "null").eq("active", True) \
-                .order("created_at", desc=True).limit(1).maybe_single().execute().data
-        except Exception:
-            _appwide_notice_row = None
-
-        if _appwide_notice_row:
-            _aw_dt = datetime.fromisoformat(_appwide_notice_row["created_at"].replace("Z", "+00:00"))
-            _aw_est = _aw_dt.astimezone(ZoneInfo("America/New_York"))
-            _aw_str = _aw_est.strftime("%a %m/%d %I:%M %p ET").replace(" 0", " ")
-            st.info(f"📢 Posted {_aw_str}: \"{md_hard_breaks(_appwide_notice_row['message'])}\"")
-            if st.button("Remove notice", key="remove_appwide_notice"):
-                supabase.table("admin_notices").update({"active": False}).eq("id", _appwide_notice_row["id"]).execute()
-                st.success("Notice removed.")
-                st.rerun()
-        else:
-            st.caption("⚪ No app-wide notice currently posted.")
-
-        with st.expander("Post an app-wide notice"):
-            new_appwide_notice_msg = st.text_area(
-                "Message", key="appwide_notice_text",
-                value=_appwide_notice_row["message"] if _appwide_notice_row else "",
-                placeholder="e.g. Site maintenance Saturday 9-10 AM ET -- picks may be briefly unavailable.",
+        with st.expander("Post an app-wide notice", expanded=False):
+            render_notice_poster(
+                supabase, user_id, None, "appwide_notice",
+                empty_caption="No app-wide notice currently posted.",
             )
-            if st.button("📢 Post Notice", key="post_appwide_notice", type="primary"):
-                if not new_appwide_notice_msg.strip():
-                    st.error("Message can't be empty.")
-                else:
-                    supabase.table("admin_notices").update({"active": False}) \
-                        .is_("league_id", "null").eq("active", True).execute()
-                    supabase.table("admin_notices").insert({
-                        "league_id": None, "message": new_appwide_notice_msg.strip(), "created_by": user_id,
-                    }).execute()
-                    st.success("App-wide notice posted.")
-                    st.rerun()
 
     if st.session_state.get("pending_league_delete"):
         confirm_delete_league(st.session_state.pending_league_delete)

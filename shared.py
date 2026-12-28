@@ -10,6 +10,8 @@
 import io
 import json
 import time
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 import streamlit as st
 import streamlit.components.v1 as components
 import pypdf
@@ -531,3 +533,152 @@ def md_hard_breaks(text):
     if not text:
         return text
     return text.replace("\r\n", "\n").replace("\n", "  \n")
+
+
+# ---------------------------------------------------------------------
+# League Notice / App-Wide Notice posting -- shared by Admin's "League
+# Notice" (Picks tab, per-league) and "App-Wide Notice" (Leagues tab,
+# super-admin, league_id=None) sections. Both are otherwise identical:
+# one active admin_notices row at a time per scope, posting a new one
+# deactivates whatever was up before (active=False, never deleted, so
+# Rules & Notices' history stays intact) and inserts a fresh row.
+#
+# Two optional timing controls, added on top of that existing behavior:
+#   show_at (nullable) -- when the notice should first become visible.
+#     NULL means immediately, which is every row from before this
+#     feature existed, so nothing already posted changes behavior.
+#   expires_at (nullable) -- when it should stop being visible. NULL
+#     means it stays up until an admin removes it, same as today.
+# Both are enforced at READ time by the three places that show notices
+# to players (docs/js/app.js's checkAdminNotices, its iOS mirror, and
+# app.py's matching dialog), which filter on show_at/expires_at against
+# the viewer's own clock -- there's no cron job flipping `active` off on
+# a timer, a scheduled-but-not-yet-shown or already-expired row simply
+# stops matching those queries.
+# ---------------------------------------------------------------------
+
+def render_notice_poster(supabase, user_id, league_id, key_prefix, empty_caption="No notice currently posted."):
+    """Renders the status display + post/schedule form for one notice
+    scope. league_id=None means the app-wide notice (super-admin only);
+    any other value scopes to that league's own notice. key_prefix must
+    be unique per call on a page (e.g. "league_notice"/"appwide_notice")
+    so the two copies' widget keys don't collide when both are present.
+    """
+    try:
+        _query = supabase.table("admin_notices").select("*").eq("active", True)
+        _query = _query.is_("league_id", "null") if league_id is None else _query.eq("league_id", league_id)
+        notice_row = _query.order("created_at", desc=True).limit(1).maybe_single().execute().data
+    except Exception:
+        notice_row = None
+
+    now_utc = datetime.now(timezone.utc)
+
+    def _fmt_et(iso_str):
+        dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00")).astimezone(ZoneInfo("America/New_York"))
+        return dt.strftime("%a %m/%d %I:%M %p ET").replace(" 0", " ")
+
+    is_scheduled = False
+    is_expired = False
+    if notice_row:
+        show_at = notice_row.get("show_at")
+        expires_at = notice_row.get("expires_at")
+        is_scheduled = bool(show_at) and datetime.fromisoformat(show_at.replace("Z", "+00:00")) > now_utc
+        # expires_at only takes a row out of what players see (enforced at
+        # read time, see checkAdminNotices in app.js / app.py's matching
+        # query) -- nothing flips `active` off on a timer, so a notice can
+        # sit here as "active" long after it's actually stopped showing.
+        # Flag that case explicitly rather than letting it look live.
+        is_expired = (
+            bool(expires_at) and not is_scheduled
+            and datetime.fromisoformat(expires_at.replace("Z", "+00:00")) <= now_utc
+        )
+        expiry_bit = f", up through {_fmt_et(expires_at)}" if expires_at else " (up indefinitely, until removed)"
+        _msg = md_hard_breaks(notice_row["message"])
+        if is_scheduled:
+            st.info(
+                f"⏳ **Scheduled** to post {_fmt_et(show_at)}{expiry_bit} (not visible to players yet): "
+                f'"{_msg}"'
+            )
+            _remove_label = "Cancel scheduled notice"
+        elif is_expired:
+            st.warning(
+                f"⌛ **Expired** {_fmt_et(expires_at)} -- no longer shown to players. "
+                f'Posted {_fmt_et(notice_row["created_at"])}: "{_msg}"'
+            )
+            _remove_label = "Clear expired notice"
+        else:
+            st.info(f'📢 Posted {_fmt_et(notice_row["created_at"])}{expiry_bit}: "{_msg}"')
+            _remove_label = "Remove notice"
+        if st.button(_remove_label, key=f"{key_prefix}_remove"):
+            supabase.table("admin_notices").update({"active": False}).eq("id", notice_row["id"]).execute()
+            st.success("Scheduled notice canceled." if is_scheduled else "Notice removed.")
+            st.rerun()
+    else:
+        st.caption(f"⚪ {empty_caption}")
+
+    st.markdown("**Post / change the notice:**")
+    new_msg = st.text_area(
+        "Message", key=f"{key_prefix}_text",
+        value=notice_row["message"] if notice_row else "",
+    )
+
+    schedule_it = st.checkbox(
+        "⏰ Schedule this for later (instead of posting immediately)", key=f"{key_prefix}_schedule_toggle",
+    )
+    show_at_utc = None
+    if schedule_it:
+        _default_dt = datetime.now(ZoneInfo("America/New_York")) + timedelta(days=1)
+        col_date, col_time = st.columns(2)
+        with col_date:
+            _sched_date = st.date_input("Post date", value=_default_dt.date(), key=f"{key_prefix}_post_date")
+        with col_time:
+            _sched_time = st.time_input(
+                "Post time", value=_default_dt.time().replace(second=0, microsecond=0), key=f"{key_prefix}_post_time",
+            )
+        st.caption("Eastern time. The notice won't show to any player until this moment.")
+        _show_at_local = datetime.combine(_sched_date, _sched_time).replace(tzinfo=ZoneInfo("America/New_York"))
+        show_at_utc = _show_at_local.astimezone(timezone.utc)
+
+    expire_it = st.checkbox(
+        "⏳ Automatically take this down after it's been up for a while", key=f"{key_prefix}_duration_toggle",
+    )
+    duration_delta = None
+    if expire_it:
+        col_amount, col_unit = st.columns([1, 2])
+        with col_amount:
+            _dur_amount = st.number_input(
+                "Keep it up for", min_value=1, value=3, step=1,
+                key=f"{key_prefix}_duration_amount", label_visibility="collapsed",
+            )
+        with col_unit:
+            _dur_unit = st.selectbox(
+                "Unit", ["Hours", "Days", "Weeks"], index=1,
+                key=f"{key_prefix}_duration_unit", label_visibility="collapsed",
+            )
+        duration_delta = timedelta(**{_dur_unit.lower(): _dur_amount})
+        st.caption(
+            "Counts from whenever the notice actually starts showing -- right now if posting immediately, "
+            "or from the scheduled post time above if you set one. Leave this unchecked and it stays up "
+            "until you remove it yourself, same as today."
+        )
+
+    st.caption("Posting (now or scheduled) replaces whatever's currently up or scheduled for this scope.")
+    _post_label = "⏰ Schedule Notice" if schedule_it else "📢 Post Notice"
+    if st.button(_post_label, key=f"{key_prefix}_post", type="primary"):
+        if not new_msg.strip():
+            st.error("Message can't be empty.")
+        else:
+            _effective_show_at = show_at_utc or now_utc
+            _expires_at_utc = (_effective_show_at + duration_delta) if duration_delta else None
+
+            _deact = supabase.table("admin_notices").update({"active": False}).eq("active", True)
+            _deact = _deact.is_("league_id", "null") if league_id is None else _deact.eq("league_id", league_id)
+            _deact.execute()
+
+            supabase.table("admin_notices").insert({
+                "league_id": league_id, "message": new_msg.strip(), "created_by": user_id,
+                "show_at": show_at_utc.isoformat() if show_at_utc else None,
+                "expires_at": _expires_at_utc.isoformat() if _expires_at_utc else None,
+            }).execute()
+            st.success("Notice scheduled." if schedule_it else "Notice posted.")
+            st.rerun()

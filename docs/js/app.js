@@ -387,10 +387,20 @@ async function checkAdminNotices() {
   try {
     const leagueId = state.currentLeague?.id ?? null;
     const orFilter = leagueId != null ? `league_id.is.null,league_id.eq.${leagueId}` : "league_id.is.null";
+    // show_at/expires_at are both nullable -- null show_at means "show
+    // immediately" (every notice from before this existed), null
+    // expires_at means "stays up until removed." Gating happens here at
+    // read time, against this device's own clock; there's no server-side
+    // job flipping `active` off on a timer, a row just stops matching
+    // once its window has opened/closed. See render_notice_poster in
+    // shared.py for how these get set when an admin posts/schedules one.
+    const nowIso = new Date().toISOString();
     const { data: notices } = await supabase.from("admin_notices")
       .select("id, league_id, message, created_at")
       .eq("active", true)
       .or(orFilter)
+      .or(`show_at.is.null,show_at.lte.${nowIso}`)
+      .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
       .order("league_id", { ascending: true, nullsFirst: true }) // app-wide (null) shows first
       .order("created_at", { ascending: true });
     if (!notices || !notices.length) return;
